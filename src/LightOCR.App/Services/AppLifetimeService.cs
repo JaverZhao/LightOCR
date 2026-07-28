@@ -167,7 +167,7 @@ public sealed class AppLifetimeService : IDisposable
     private async Task OnCaptureCompleted(NormalizedImage image)
     {
         CloseCaptureOverlays();
-        OnShowWindow();
+        EnsureMainWindow();
 
         if (_mainWindow?.DataContext is ViewModels.MainViewModel vm)
             await vm.RecognizeCapturedImageAsync(image);
@@ -224,14 +224,19 @@ public sealed class AppLifetimeService : IDisposable
 
     private void OnShowWindow()
     {
-        if (_mainWindow != null)
-        {
-            _mainWindow.Show();
-            if (_mainWindow.WindowState == WindowState.Minimized)
-                _mainWindow.WindowState = WindowState.Normal;
-            _mainWindow.Activate();
+        if (!EnsureMainWindow())
             return;
-        }
+
+        _mainWindow!.Show();
+        if (_mainWindow.WindowState == WindowState.Minimized)
+            _mainWindow.WindowState = WindowState.Normal;
+        _mainWindow.Activate();
+    }
+
+    private bool EnsureMainWindow()
+    {
+        if (_mainWindow != null)
+            return true;
 
         Log.Debug("Creating main window");
         try
@@ -240,11 +245,12 @@ public sealed class AppLifetimeService : IDisposable
                 _imageInput, _ocr, _clipboard, BeginScreenshot, _settingsService, OnShowSettings,
                 OnShowWindow);
             _mainWindow.Closed += (_, _) => _mainWindow = null;
-            _mainWindow.Show();
+            return true;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Failed to create main window");
+            return false;
         }
     }
 
