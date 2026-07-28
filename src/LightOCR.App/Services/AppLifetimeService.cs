@@ -227,6 +227,8 @@ public sealed class AppLifetimeService : IDisposable
         if (_mainWindow != null)
         {
             _mainWindow.Show();
+            if (_mainWindow.WindowState == WindowState.Minimized)
+                _mainWindow.WindowState = WindowState.Normal;
             _mainWindow.Activate();
             return;
         }
@@ -235,7 +237,8 @@ public sealed class AppLifetimeService : IDisposable
         try
         {
             _mainWindow = new Views.MainWindow(
-                _imageInput, _ocr, _clipboard, BeginScreenshot, _settingsService, OnShowSettings);
+                _imageInput, _ocr, _clipboard, BeginScreenshot, _settingsService, OnShowSettings,
+                OnShowWindow);
             _mainWindow.Closed += (_, _) => _mainWindow = null;
             _mainWindow.Show();
         }

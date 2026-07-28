@@ -21,7 +21,7 @@ public partial class SettingsViewModel : ObservableObject
     private bool _autoCopy = true;
 
     [ObservableProperty]
-    private bool _showResultWindow;
+    private bool _showMainWindowAfterRecognition;
 
     [ObservableProperty]
     private float _confidenceThreshold = 0.55f;
@@ -58,7 +58,7 @@ public partial class SettingsViewModel : ObservableObject
         _original = s;
         HotkeyText = string.Join(" + ", s.Hotkey.Modifiers) + " + " + s.Hotkey.Key;
         AutoCopy = s.Ocr.AutoCopy;
-        ShowResultWindow = s.Ocr.ShowResultWindow;
+        ShowMainWindowAfterRecognition = s.Ocr.ShowMainWindowAfterRecognition;
         ConfidenceThreshold = s.Ocr.ConfidenceThreshold;
         CpuThreads = s.Ocr.CpuThreads;
         StartWithWindows = s.Application.StartWithWindows;
@@ -95,7 +95,7 @@ public partial class SettingsViewModel : ObservableObject
             Ocr = new OcrConfig
             {
                 AutoCopy = AutoCopy,
-                ShowResultWindow = ShowResultWindow,
+                ShowMainWindowAfterRecognition = ShowMainWindowAfterRecognition,
                 ConfidenceThreshold = ConfidenceThreshold,
                 CpuThreads = CpuThreads,
                 PreloadModel = true

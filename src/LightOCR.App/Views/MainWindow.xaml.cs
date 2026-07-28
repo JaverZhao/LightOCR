@@ -13,11 +13,13 @@ public partial class MainWindow : Window
         ClipboardService clipboard,
         Func<Task> screenshotAction,
         SettingsService? settingsService = null,
-        Action? settingsAction = null)
+        Action? settingsAction = null,
+        Action? showMainWindowAction = null)
     {
         InitializeComponent();
         DataContext = new MainViewModel(
-            imageInput, ocrCoordinator, clipboard, screenshotAction, settingsService, settingsAction);
+            imageInput, ocrCoordinator, clipboard, screenshotAction, settingsService, settingsAction,
+            showMainWindowAction);
     }
 
     private void OnDragOver(object sender, System.Windows.DragEventArgs e)

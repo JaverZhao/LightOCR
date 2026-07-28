@@ -10,7 +10,8 @@ public sealed record HotkeyConfig
 public sealed record OcrConfig
 {
     public bool AutoCopy { get; set; } = true;
-    public bool ShowResultWindow { get; set; } = false;
+    [System.Text.Json.Serialization.JsonPropertyName("ShowResultWindow")]
+    public bool ShowMainWindowAfterRecognition { get; set; } = false;
     public float ConfidenceThreshold { get; set; } = 0.55f;
     public int CpuThreads { get; set; } = 4;
     public bool PreloadModel { get; set; } = true;

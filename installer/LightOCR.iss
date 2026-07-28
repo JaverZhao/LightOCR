@@ -19,7 +19,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\publish
 OutputBaseFilename=LightOCR-{#MyAppVersion}-win-x64-setup
-Compression=lzip2
+Compression=lzma2
 SolidCompression=yes
 UninstallDisplayIcon={app}\{#MyAppExeName}
 PrivilegesRequired=lowest
@@ -27,7 +27,6 @@ PrivilegesRequiredOverridesAllowed=commandline
 CloseApplications=yes
 
 [Languages]
-Name: "chinese"; MessagesFile: "compiler:Languages\Chinese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]

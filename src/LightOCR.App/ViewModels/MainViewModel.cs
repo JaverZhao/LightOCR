@@ -16,6 +16,7 @@ public partial class MainViewModel : ObservableObject
     private readonly SettingsService _settingsService;
     private readonly Func<Task>? _screenshotAction;
     private readonly Action? _settingsAction;
+    private readonly Action? _showMainWindowAction;
 
     [ObservableProperty]
     private bool _isBusy;
@@ -44,7 +45,8 @@ public partial class MainViewModel : ObservableObject
         ClipboardService clipboard,
         Func<Task>? screenshotAction = null,
         SettingsService? settingsService = null,
-        Action? settingsAction = null)
+        Action? settingsAction = null,
+        Action? showMainWindowAction = null)
     {
         _imageInput = imageInput;
         _ocrCoordinator = ocrCoordinator;
@@ -52,6 +54,7 @@ public partial class MainViewModel : ObservableObject
         _screenshotAction = screenshotAction;
         _settingsService = settingsService ?? new SettingsService();
         _settingsAction = settingsAction;
+        _showMainWindowAction = showMainWindowAction;
     }
 
     [RelayCommand]
@@ -190,16 +193,8 @@ public partial class MainViewModel : ObservableObject
                         StatusText += "，已复制";
                 }
 
-                if (settings.Ocr.ShowResultWindow)
-                {
-                    var resultWindow = new Views.ResultWindow(_clipboard);
-                    resultWindow.ViewModel.Result = result;
-                    resultWindow.ViewModel.EditableText = result.FullText;
-                    resultWindow.ViewModel.ElapsedText =
-                        $"识别耗时：{result.Elapsed.TotalMilliseconds:F0} ms";
-                    resultWindow.ViewModel.ImagePreview = image.Preview;
-                    resultWindow.Show();
-                }
+                if (settings.Ocr.ShowMainWindowAfterRecognition)
+                    _showMainWindowAction?.Invoke();
             }
             else
             {
