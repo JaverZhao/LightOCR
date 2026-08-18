@@ -39,6 +39,10 @@ public partial class SettingsViewModel : ObservableObject
     private bool _saveHistory;
 
     [ObservableProperty]
+    private bool _freezeScreenOnHotkey = true;
+
+
+    [ObservableProperty]
     private string _hotkeyStatus = "";
 
     public SettingsViewModel(
@@ -64,6 +68,7 @@ public partial class SettingsViewModel : ObservableObject
         StartWithWindows = s.Application.StartWithWindows;
         StartMinimized = s.Application.StartMinimized;
         SaveHistory = s.Application.SaveHistory;
+        FreezeScreenOnHotkey = s.Capture.FreezeScreenOnHotkey;
     }
 
     public void StartHotkeyCapture()
@@ -105,7 +110,11 @@ public partial class SettingsViewModel : ObservableObject
                 StartWithWindows = StartWithWindows,
                 StartMinimized = StartMinimized,
                 PortableMode = _original.Application.PortableMode,
-                SaveHistory = SaveHistory
+                SaveHistory = SaveHistory,
+            },
+            Capture = new CaptureConfig
+            {
+                FreezeScreenOnHotkey = FreezeScreenOnHotkey
             }
         };
 

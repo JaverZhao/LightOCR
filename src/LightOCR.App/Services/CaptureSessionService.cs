@@ -34,20 +34,24 @@ public sealed class CaptureSessionService
     public event Func<NormalizedImage, Task>? CaptureCompleted;
     public event Action? CaptureCancelled;
 
-    public bool BeginCapture()
+    public bool BeginCapture(bool captureNow = true)
     {
         if (!TryTransition(CaptureState.Idle, CaptureState.Preparing))
             return false;
 
-        var captured = _captureScreen();
-        if (captured == null)
+        if (captureNow)
         {
-            TransitionTo(CaptureState.Failed);
-            Reset();
-            return false;
+            var captured = _captureScreen();
+            if (captured == null)
+            {
+                TransitionTo(CaptureState.Failed);
+                Reset();
+                return false;
+            }
+
+            FullScreenImage = captured;
         }
 
-        FullScreenImage = captured;
         TransitionTo(CaptureState.Selecting);
         return true;
     }
@@ -83,9 +87,16 @@ public sealed class CaptureSessionService
 
         if (FullScreenImage == null)
         {
-            TransitionTo(CaptureState.Failed);
-            Reset();
-            return null;
+            // 非冻结模式：用户框选完成后，再抓取一次当前屏幕内容。
+            var live = _captureScreen();
+            if (live == null)
+            {
+                TransitionTo(CaptureState.Failed);
+                Reset();
+                return null;
+            }
+
+            FullScreenImage = live;
         }
 
         var region = CaptureService.CaptureRegion(FullScreenImage, SelectionRect);

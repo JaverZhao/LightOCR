@@ -7,7 +7,9 @@
         ShowInTaskbar="False"
         Topmost="True"
         Cursor="Cross" Focusable="True">
-    <Canvas x:Name="OverlayCanvas" Background="Transparent">
+    <Canvas x:Name="OverlayCanvas" Background="Transparent" ClipToBounds="True">
+        <Image x:Name="FrozenImage" Stretch="None" IsHitTestVisible="False"
+               Visibility="Collapsed" />
         <Rectangle x:Name="DimmingRect" Fill="#66000000" />
         <Rectangle x:Name="SelectionRect"
                    Stroke="#7DD3C0" StrokeThickness="2"

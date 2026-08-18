@@ -148,7 +148,8 @@ public sealed class AppLifetimeService : IDisposable
                 w.Hide();
         await Task.Delay(100);
 
-        if (!_captureSession.BeginCapture())
+        var freezeScreen = _settings.Capture.FreezeScreenOnHotkey;
+        if (!_captureSession.BeginCapture(freezeScreen))
         {
             ShowToast("截图失败");
             OnShowWindow();
@@ -159,7 +160,8 @@ public sealed class AppLifetimeService : IDisposable
         foreach (var screen in ScreenTopologyService.GetAllScreens())
         {
             var overlay = new CaptureOverlayWindow(
-                _captureSession, screen.Bounds, virtualBounds, screen.ScaleFactor);
+                _captureSession, screen.Bounds, virtualBounds, screen.ScaleFactor,
+                freezeScreen);
             overlay.Show();
         }
     }

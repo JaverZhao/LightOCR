@@ -13,6 +13,7 @@ internal static class Program
     {
         VerifyRegionCrop();
         VerifyCaptureRemainsBusyUntilRecognitionCompletes();
+        VerifyLazyCapture();
         VerifyCoordinatorReload();
 
         if (args.Contains("--render-ui"))
@@ -113,6 +114,26 @@ internal static class Program
 
         var clipped = CaptureService.CaptureRegion(source, new Rectangle(3, 2, 4, 4));
         Assert(clipped?.Width == 1 && clipped.Height == 1, "Out-of-bounds crop should be clipped");
+    }
+
+    private static void VerifyLazyCapture()
+    {
+        const int width = 20;
+        const int height = 20;
+        const int stride = width * 4;
+        var pixels = new byte[stride * height];
+        var source = new NormalizedImage(width, height, stride, pixels, "lazy-capture-test");
+
+        var session = new CaptureSessionService(() => source);
+        Assert(session.BeginCapture(false), "Lazy capture should begin without freezing");
+        Assert(session.FullScreenImage == null,
+            "Lazy capture should not snapshot until selection completes");
+
+        session.UpdateSelection(new Rectangle(2, 2, 10, 10));
+        var region = session.CompleteSelectionAsync().GetAwaiter().GetResult();
+        Assert(region != null, "Lazy capture should capture on selection completion");
+        Assert(region!.Width == 10 && region.Height == 10, "Lazy capture crop size is invalid");
+        Assert(session.State == CaptureState.Idle, "Lazy capture should reset to Idle");
     }
 
     private static void RenderMainWindow()
