@@ -5,25 +5,41 @@ namespace LightOCR.App.Services;
 
 public class SettingsService
 {
-    private const int SchemaVersion = 1;
-
     public string SettingsPath { get; }
+    public string DataDirectory { get; }
 
-    public SettingsService(bool portableMode = false)
+    public SettingsService(bool? portableMode = null) : this(
+        (portableMode ?? File.Exists(Path.Combine(AppContext.BaseDirectory, "portable.flag")))
+            ? Path.Combine(AppContext.BaseDirectory, "data")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LightOCR"))
+    { }
+
+    internal SettingsService(string directory)
     {
-        if (portableMode)
-        {
-            var appDir = AppContext.BaseDirectory;
-            SettingsPath = Path.Combine(appDir, "data", "settings.json");
-        }
-        else
-        {
-            SettingsPath = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "LightOCR", "settings.json");
-        }
+        DataDirectory = directory;
+        Directory.CreateDirectory(directory);
+        SettingsPath = Path.Combine(directory, "settings.json");
+    }
 
-        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+    private sealed record HistoryEntry(DateTimeOffset Time, string Text);
+
+    public async Task SaveHistoryAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        var path = Path.Combine(DataDirectory, "history.json");
+        var entries = File.Exists(path)
+            ? System.Text.Json.JsonSerializer.Deserialize<List<HistoryEntry>>(await File.ReadAllTextAsync(path).ConfigureAwait(false))
+            : null;
+        entries ??= new();
+        entries.Insert(0, new HistoryEntry(DateTimeOffset.Now, text));
+        var json = System.Text.Json.JsonSerializer.Serialize(entries.Take(50),
+            new System.Text.Json.JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
+        await File.WriteAllTextAsync(path + ".tmp", json).ConfigureAwait(false);
+        File.Move(path + ".tmp", path, overwrite: true);
     }
 
     public T Load<T>() where T : new()

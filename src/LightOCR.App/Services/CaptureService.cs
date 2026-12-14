@@ -2,8 +2,7 @@ using LightOCR.App.Interop.Win32;
 using LightOCR.App.Models;
 using Serilog;
 using System.Drawing;
-using System.Drawing.Imaging;
-using System.Runtime.InteropServices;
+using LightOCR.App.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
@@ -17,56 +16,53 @@ public static class CaptureService
         return CaptureRect(bounds);
     }
 
-    public static NormalizedImage? CaptureRect(System.Drawing.Rectangle rect)
+    public static async Task WaitForDesktopAsync()
+    {
+        // Hide() updates the HWND synchronously. Wait one composition cycle where available.
+        var flush = Task.Run(User32.DwmFlush);
+        if (await Task.WhenAny(flush, Task.Delay(100)) == flush && await flush != 0)
+            await Task.Delay(16);
+    }
+
+    public static NormalizedImage? CaptureSelection(Rectangle relative)
+    {
+        var desktop = ScreenTopologyService.VirtualScreenBounds();
+        relative.Offset(desktop.Location);
+        return CaptureRect(Rectangle.Intersect(desktop, relative), preview: false);
+    }
+
+    public static NormalizedImage? CaptureRect(Rectangle rect, bool preview = true)
     {
         if (rect.Width <= 0 || rect.Height <= 0) return null;
-
-        IntPtr hdcScreen = User32.GetDC(IntPtr.Zero);
-        IntPtr hdcMem = Gdi32.CreateCompatibleDC(hdcScreen);
-        IntPtr hBitmap = Gdi32.CreateCompatibleBitmap(hdcScreen, rect.Width, rect.Height);
-        IntPtr hOld = Gdi32.SelectObject(hdcMem, hBitmap);
-
         try
         {
-            Gdi32.BitBlt(hdcMem, 0, 0, rect.Width, rect.Height,
-                hdcScreen, rect.X, rect.Y, Gdi32.SRCCOPY);
-
-            using var bitmap = Image.FromHbitmap(hBitmap);
-
-            // Convert to BGRA byte array
-            var bgra = new byte[rect.Width * rect.Height * 4];
-            var bmpData = bitmap.LockBits(
-                new System.Drawing.Rectangle(0, 0, rect.Width, rect.Height),
-                ImageLockMode.ReadOnly, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-
-            Marshal.Copy(bmpData.Scan0, bgra, 0, bgra.Length);
-            bitmap.UnlockBits(bmpData);
-
-            var source = System.Windows.Interop.Imaging.CreateBitmapSourceFromHBitmap(
-                hBitmap, IntPtr.Zero, System.Windows.Int32Rect.Empty,
-                BitmapSizeOptions.FromWidthAndHeight(rect.Width, rect.Height));
-            source.Freeze();
-
-            return new NormalizedImage(
-                rect.Width, rect.Height, rect.Width * 4, bgra,
-                $"截图 ({rect.Width}x{rect.Height})", source);
+            var image = Platform.Capture(rect);
+            return image != null && preview ? image with { Preview = CreatePreview(image) } : image;
         }
         catch (Exception ex)
         {
             Log.Error(ex, "Screen capture failed");
             return null;
         }
-        finally
-        {
-            Gdi32.SelectObject(hdcMem, hOld);
-            Gdi32.DeleteObject(hBitmap);
-            Gdi32.DeleteDC(hdcMem);
-            User32.ReleaseDC(IntPtr.Zero, hdcScreen);
-        }
+    }
+
+    public static BitmapSource CreatePreview(NormalizedImage image)
+    {
+        // The high byte of a 32-bit BI_RGB desktop capture is unused, not alpha.
+        var source = BitmapSource.Create(image.Width, image.Height, 96, 96,
+            PixelFormats.Bgr32, null, image.BgraBytes, image.Stride);
+        source.Freeze();
+        return source;
+    }
+
+    private static NormalizedImage CreateCapture(int width, int height, byte[] pixels, bool preview)
+    {
+        var image = new NormalizedImage(width, height, width * 4, pixels, $"截图 ({width}×{height})");
+        return preview ? image with { Preview = CreatePreview(image) } : image;
     }
 
     public static NormalizedImage? CaptureRegion(NormalizedImage fullScreen,
-        System.Drawing.Rectangle region)
+        System.Drawing.Rectangle region, bool preview = true)
     {
         var imageBounds = new System.Drawing.Rectangle(0, 0, fullScreen.Width, fullScreen.Height);
         var safeRegion = System.Drawing.Rectangle.Intersect(imageBounds, region);
@@ -74,7 +70,7 @@ public static class CaptureService
             return null;
 
         int targetStride = safeRegion.Width * 4;
-        var cropped = new byte[targetStride * safeRegion.Height];
+        var cropped = GC.AllocateUninitializedArray<byte>(checked(targetStride * safeRegion.Height));
         for (int y = 0; y < safeRegion.Height; y++)
         {
             int srcOffset = (safeRegion.Y + y) * fullScreen.Stride + safeRegion.X * 4;
@@ -82,13 +78,6 @@ public static class CaptureService
             Buffer.BlockCopy(fullScreen.BgraBytes, srcOffset, cropped, dstOffset, targetStride);
         }
 
-        var preview = BitmapSource.Create(
-            safeRegion.Width, safeRegion.Height, 96, 96,
-            PixelFormats.Bgra32, null, cropped, targetStride);
-        preview.Freeze();
-
-        return new NormalizedImage(
-            safeRegion.Width, safeRegion.Height, targetStride, cropped,
-            $"截图选区 ({safeRegion.Width}x{safeRegion.Height})", preview);
+        return CreateCapture(safeRegion.Width, safeRegion.Height, cropped, preview);
     }
 }

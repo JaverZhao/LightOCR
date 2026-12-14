@@ -1,6 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Serilog;
+using LightOCR.App.Services;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -11,7 +11,8 @@ public partial class DiagnosticsViewModel : ObservableObject
 {
     public string AppVersion { get; }
     public string NativeApiVersion { get; }
-    public string OcrEngineState { get; }
+    public OcrCoordinator Engine { get; }
+    private readonly string _dataDir;
     public string OsVersion { get; }
     public string CpuArchitecture { get; }
     public string DpiMode { get; }
@@ -22,7 +23,7 @@ public partial class DiagnosticsViewModel : ObservableObject
     public string OnnxRuntimeVersion { get; }
     public string NativeLibPath { get; }
 
-    public DiagnosticsViewModel()
+    public DiagnosticsViewModel(OcrCoordinator engine, SettingsService settings)
     {
         var asm = typeof(DiagnosticsViewModel).Assembly.GetName();
         AppVersion = $"应用版本：{asm.Version}";
@@ -34,7 +35,8 @@ public partial class DiagnosticsViewModel : ObservableObject
         }
         catch { }
         NativeApiVersion = $"原生 API 版本：{apiVer}";
-        OcrEngineState = "OCR 引擎状态：就绪";
+        Engine = engine;
+        _dataDir = settings.DataDirectory;
 
         OsVersion = $"操作系统：{RuntimeInformation.OSDescription}";
         CpuArchitecture = $"CPU 架构：{RuntimeInformation.ProcessArchitecture}";
@@ -44,11 +46,7 @@ public partial class DiagnosticsViewModel : ObservableObject
         Screens = $"显示器：{screenCount} 个";
 
         var baseDir = AppContext.BaseDirectory;
-        var modelDir = Path.Combine(baseDir, "models", "onnx_medium");
-        if (!Directory.Exists(modelDir))
-            modelDir = Path.GetFullPath(Path.Combine(
-                baseDir, @"..\..\..\..\..\models\onnx_medium"));
-
+        var modelDir = AppLifetimeService.ResolveModelDir();
         ModelDir = $"模型目录：{modelDir}";
         DetModel = $"检测模型：PP-OCRv6_medium_det (ONNX)";
         RecModel = $"识别模型：PP-OCRv6_medium_rec (ONNX)";
@@ -62,9 +60,7 @@ public partial class DiagnosticsViewModel : ObservableObject
     [RelayCommand]
     private void OpenLogDir()
     {
-        var logDir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LightOCR", "logs");
+        var logDir = Path.Combine(_dataDir, "logs");
         if (Directory.Exists(logDir))
         {
             Process.Start("explorer.exe", logDir);

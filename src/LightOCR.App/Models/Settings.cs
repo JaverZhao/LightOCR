@@ -13,8 +13,9 @@ public sealed record OcrConfig
     [System.Text.Json.Serialization.JsonPropertyName("ShowResultWindow")]
     public bool ShowMainWindowAfterRecognition { get; set; } = false;
     public float ConfidenceThreshold { get; set; } = 0.55f;
-    public int CpuThreads { get; set; } = 4;
+    public int CpuThreads { get; set; } = Environment.ProcessorCount >= 12 ? 8 : Math.Min(Environment.ProcessorCount, 4);
     public bool PreloadModel { get; set; } = true;
+    public bool UnloadWhenIdle { get; set; } = true;
     public static readonly OcrConfig Default = new();
 }
 
@@ -42,6 +43,7 @@ public sealed record Settings
 {
     public int SchemaVersion { get; set; } = 1;
     public HotkeyConfig Hotkey { get; set; } = HotkeyConfig.Default;
+    public HotkeyConfig? PasteHotkey { get; set; }
     public OcrConfig Ocr { get; set; } = OcrConfig.Default;
     public AppConfig Application { get; set; } = AppConfig.Default;
     public CaptureConfig Capture { get; set; } = CaptureConfig.Default;

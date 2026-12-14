@@ -19,11 +19,14 @@ public enum CaptureState
 public sealed class CaptureSessionService
 {
     private readonly Func<NormalizedImage?> _captureScreen;
+    private readonly Func<Rectangle, NormalizedImage?> _captureSelection;
     private CaptureState _state = CaptureState.Idle;
 
-    public CaptureSessionService(Func<NormalizedImage?>? captureScreen = null)
+    public CaptureSessionService(Func<NormalizedImage?>? captureScreen = null,
+        Func<Rectangle, NormalizedImage?>? captureSelection = null)
     {
         _captureScreen = captureScreen ?? CaptureService.CaptureScreen;
+        _captureSelection = captureSelection ?? CaptureService.CaptureSelection;
     }
 
     public CaptureState State => _state;
@@ -33,6 +36,7 @@ public sealed class CaptureSessionService
     public event Action<CaptureState, CaptureState>? StateChanged;
     public event Func<NormalizedImage, Task>? CaptureCompleted;
     public event Action? CaptureCancelled;
+    public event Action? CaptureFailed;
 
     public bool BeginCapture(bool captureNow = true)
     {
@@ -75,40 +79,31 @@ public sealed class CaptureSessionService
             return;
 
         TransitionTo(CaptureState.Cancelled);
-        CaptureCancelled?.Invoke();
-        Reset();
+        try { CaptureCancelled?.Invoke(); }
+        finally { Reset(); }
     }
 
     public async Task<NormalizedImage?> CompleteSelectionAsync()
     {
-        if (_state != CaptureState.Selected) return null;
-
-        TransitionTo(CaptureState.Recognizing);
-
-        if (FullScreenImage == null)
+        if (_state == CaptureState.Selecting)
         {
-            // 非冻结模式：用户框选完成后，再抓取一次当前屏幕内容。
-            var live = _captureScreen();
-            if (live == null)
+            CancelCapture();
+            return null;
+        }
+        if (_state != CaptureState.Selected) return null;
+        TransitionTo(CaptureState.Recognizing);
+        try
+        {
+            var region = FullScreenImage == null
+                ? _captureSelection(SelectionRect)
+                : CaptureService.CaptureRegion(FullScreenImage, SelectionRect, preview: false);
+            FullScreenImage = null;
+            if (region == null)
             {
                 TransitionTo(CaptureState.Failed);
-                Reset();
                 return null;
             }
 
-            FullScreenImage = live;
-        }
-
-        var region = CaptureService.CaptureRegion(FullScreenImage, SelectionRect);
-        if (region == null)
-        {
-            TransitionTo(CaptureState.Failed);
-            Reset();
-            return null;
-        }
-
-        try
-        {
             var handlers = CaptureCompleted?.GetInvocationList()
                 .Cast<Func<NormalizedImage, Task>>()
                 .ToArray() ?? [];
@@ -126,7 +121,9 @@ public sealed class CaptureSessionService
         }
         finally
         {
+            var failed = _state == CaptureState.Failed;
             Reset();
+            if (failed) CaptureFailed?.Invoke();
         }
     }
 

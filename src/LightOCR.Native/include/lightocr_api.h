@@ -34,6 +34,9 @@ LIGHTOCR_API int lightocr_recognize_bgra(
     LightOcrBuffer* out_result_json,
     LightOcrBuffer* out_error);
 
+// Serialize with recognition on the same handle.
+LIGHTOCR_API int lightocr_set_confidence_threshold(LightOcrHandle handle, float value);
+
 LIGHTOCR_API int lightocr_destroy(
     LightOcrHandle handle,
     LightOcrBuffer* out_error);

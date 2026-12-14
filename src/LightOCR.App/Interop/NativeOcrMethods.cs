@@ -34,6 +34,9 @@ internal static partial class NativeOcrMethods
         out NativeBuffer error);
 
     [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+    internal static extern int lightocr_set_confidence_threshold(IntPtr handle, float value);
+
+    [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
     internal static extern int lightocr_destroy(
         IntPtr handle,
         out NativeBuffer error);

@@ -15,6 +15,7 @@ public:
     int Initialize(const std::string& config_json);
     int Recognize(const std::uint8_t* bgra_pixels, int width, int height, int stride,
                   std::string* out_json);
+    void SetConfidenceThreshold(float value) { config_.confidence_threshold = value; }
     std::string GetLastError() const;
 
 private:
@@ -24,5 +25,5 @@ private:
     std::string last_error_;
     OcrConfig config_;
 
-    std::string RunPipeline(const uint8_t* bgr, int w, int h);
+    std::string RunPipeline(const uint8_t* bgra, int w, int h, int stride);
 };

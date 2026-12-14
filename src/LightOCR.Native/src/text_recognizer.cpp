@@ -1,14 +1,16 @@
+#include "image_preprocessor.h"
 #include "text_recognizer.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <filesystem>
 #include <windows.h>
 
 int TextRecognizer::Initialize(const std::string& model_path, const std::string& dict_path,
                                 int cpu_threads,
                                 std::string* out_error) {
-    std::ifstream dict_file(dict_path, std::ios::binary);
+    std::ifstream dict_file(std::filesystem::u8path(dict_path), std::ios::binary);
     if (!dict_file.is_open()) {
         if (out_error) *out_error = "Cannot open dict file: " + dict_path;
         return 1003;
@@ -37,6 +39,9 @@ int TextRecognizer::Initialize(const std::string& model_path, const std::string&
 
     try {
         Ort::SessionOptions opts;
+        opts.DisableCpuMemArena();
+        // Detection and recognition alternate. Do not spin one pool while the other runs.
+        opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
         opts.SetIntraOpNumThreads(std::clamp(cpu_threads, 1, 64));
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         int wlen = MultiByteToWideChar(CP_UTF8, 0, model_path.c_str(), -1, nullptr, 0);
@@ -68,7 +73,7 @@ int TextRecognizer::Initialize(const std::string& model_path, const std::string&
     }
 }
 
-int TextRecognizer::Recognize(const uint8_t* bgr_pixels, int width, int height,
+int TextRecognizer::Recognize(const uint8_t* bgra, int width, int height, int stride,
                                std::vector<std::string>* out_texts,
                                std::vector<float>* out_confidences,
                                std::string* out_error) {
@@ -94,31 +99,8 @@ int TextRecognizer::Recognize(const uint8_t* bgr_pixels, int width, int height,
     if (resized_w > target_w) resized_w = target_w;
     if (resized_w < 16) resized_w = 16;
 
-    // Resize to (resized_w, imgH)
-    std::vector<uint8_t> resized(resized_w * imgH * 3);
-    for (int y = 0; y < imgH; ++y) {
-        const float src_y = (y + 0.5f) * height / imgH - 0.5f;
-        const int y0 = std::clamp(static_cast<int>(std::floor(src_y)), 0, height - 1);
-        const int y1 = std::min(y0 + 1, height - 1);
-        const float fy = std::clamp(src_y - std::floor(src_y), 0.0f, 1.0f);
-        for (int x = 0; x < resized_w; ++x) {
-            const float src_x = (x + 0.5f) * width / resized_w - 0.5f;
-            const int x0 = std::clamp(static_cast<int>(std::floor(src_x)), 0, width - 1);
-            const int x1 = std::min(x0 + 1, width - 1);
-            const float fx = std::clamp(src_x - std::floor(src_x), 0.0f, 1.0f);
-            int dst_idx = (y * resized_w + x) * 3;
-            for (int c = 0; c < 3; ++c) {
-                const float top =
-                    bgr_pixels[(y0 * width + x0) * 3 + c] * (1.0f - fx) +
-                    bgr_pixels[(y0 * width + x1) * 3 + c] * fx;
-                const float bottom =
-                    bgr_pixels[(y1 * width + x0) * 3 + c] * (1.0f - fx) +
-                    bgr_pixels[(y1 * width + x1) * 3 + c] * fx;
-                resized[dst_idx + c] = static_cast<uint8_t>(
-                    std::clamp(top * (1.0f - fy) + bottom * fy, 0.0f, 255.0f));
-            }
-        }
-    }
+    auto resized = ImagePreprocessor::ResizeBgraToBgr(
+        bgra, stride, width, height, resized_w, imgH);
 
     // Normalize: (x/255 - 0.5) / 0.5, producing values in [-1, 1].
     std::vector<float> input_tensor(3 * imgH * target_w);
@@ -155,7 +137,7 @@ int TextRecognizer::Recognize(const uint8_t* bgr_pixels, int width, int height,
         int seq_len = static_cast<int>(out_shape[1]);
         int num_classes = static_cast<int>(out_shape[2]);
 
-        std::string text = CTCDecode(output_data, seq_len, num_classes);
+        std::string text;
 
         float confidence_sum = 0.0f;
         int confidence_count = 0;
@@ -170,6 +152,7 @@ int TextRecognizer::Recognize(const uint8_t* bgr_pixels, int width, int height,
             if (max_idx > 0 &&
                 max_idx <= static_cast<int>(char_dict_.size()) &&
                 max_idx != previous_char_id) {
+                text += char_dict_[max_idx - 1];
                 // The exported graph already applies softmax.
                 confidence_sum += std::clamp(max_val, 0.0f, 1.0f);
                 ++confidence_count;
@@ -185,28 +168,4 @@ int TextRecognizer::Recognize(const uint8_t* bgr_pixels, int width, int height,
         if (out_error) *out_error = std::string("ONNX inference failed: ") + e.what();
         return 1008;
     }
-}
-
-std::string TextRecognizer::CTCDecode(const float* probs, int seq_len, int num_classes) {
-    std::string result;
-    int prev_char_id = -1;
-    int dict_size = static_cast<int>(char_dict_.size());
-
-    for (int t = 0; t < seq_len; ++t) {
-        int max_idx = -1;
-        float max_val = -1e10f;
-        for (int c = 0; c < num_classes; ++c) {
-            if (probs[t * num_classes + c] > max_val) {
-                max_val = probs[t * num_classes + c];
-                max_idx = c;
-            }
-        }
-        // PaddleOCR prepends the CTC blank at class 0. Therefore class 1 maps
-        // to dictionary entry 0, class 2 to entry 1, and so on.
-        if (max_idx > 0 && max_idx <= dict_size && max_idx != prev_char_id) {
-            result += char_dict_[max_idx - 1];
-        }
-        prev_char_id = (max_idx == 0) ? -1 : max_idx;
-    }
-    return result;
 }

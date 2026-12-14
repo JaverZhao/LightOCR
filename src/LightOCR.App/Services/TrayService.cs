@@ -10,6 +10,7 @@ public sealed class TrayService : IDisposable
     private bool _disposed;
 
     public event Action? ScreenshotRequested;
+    public event Action? PasteRequested;
     public event Action? OpenImageRequested;
     public event Action? ShowWindowRequested;
     public event Action? SettingsRequested;
@@ -26,6 +27,7 @@ public sealed class TrayService : IDisposable
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("截图识别", null, (_, _) => ScreenshotRequested?.Invoke());
+        menu.Items.Add("识别剪贴板图片", null, (_, _) => PasteRequested?.Invoke());
         menu.Items.Add("打开图片", null, (_, _) => OpenImageRequested?.Invoke());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("显示主窗口", null, (_, _) => ShowWindowRequested?.Invoke());

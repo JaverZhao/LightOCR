@@ -1,7 +1,6 @@
 using LightOCR.App.Interop.Win32;
 using Serilog;
-using System.Runtime.InteropServices;
-using System.Windows;
+using LightOCR.App.Interop;
 using System.Windows.Interop;
 using System.Windows.Input;
 
@@ -11,6 +10,7 @@ public sealed class HotkeyService : IDisposable
 {
     private const int HotkeyId = 1;
     private HwndSource? _source;
+    private readonly HwndSourceHook _wndProcHook;
     private nint _hwnd;
     private bool _registered;
     private uint _registeredModifiers;
@@ -18,25 +18,46 @@ public sealed class HotkeyService : IDisposable
 
     public event Action? HotkeyPressed;
 
-    public void Initialize(Window window)
+    public HotkeyService()
     {
-        Unregister();
-        if (_source != null)
+        // HwndSource stores hooks weakly, so keep the delegate alive for as long
+        // as this service owns the message window.
+        _wndProcHook = WndProc;
+    }
+
+    public void Initialize()
+    {
+        ReleaseSource();
+
+        // A global hotkey only needs an HWND that can receive WM_HOTKEY. Creating a
+        // hidden WPF Window for that purpose attaches a root Visual to a render
+        // target, which can fail on some display/remote-session configurations.
+        // This HwndSource has no RootVisual and is used solely as a message sink.
+        var parameters = new HwndSourceParameters("LightOCR.HotkeyMessageWindow")
         {
-            _source.RemoveHook(WndProc);
-            _source = null;
-        }
-
-        _source = PresentationSource.FromVisual(window) as HwndSource;
-        if (_source == null)
-            throw new InvalidOperationException("Cannot get HWND source");
-
-        _source.AddHook(WndProc);
+            Width = 0,
+            Height = 0,
+            WindowStyle = 0,
+            HwndSourceHook = _wndProcHook
+        };
+        _source = new HwndSource(parameters);
         _hwnd = _source.Handle;
+
+        if (_hwnd == nint.Zero)
+        {
+            ReleaseSource();
+            throw new InvalidOperationException("Cannot create hotkey message window");
+        }
     }
 
     public bool Register(string modifiers, string key)
     {
+        if (_hwnd == nint.Zero)
+        {
+            Log.Error("Cannot register hotkey before the message window is initialized");
+            return false;
+        }
+
         var hadPrevious = _registered;
         var previousModifiers = _registeredModifiers;
         var previousKey = _registeredKey;
@@ -49,16 +70,16 @@ public sealed class HotkeyService : IDisposable
             return false;
         }
 
-        if (!User32.RegisterHotKey(_hwnd, HotkeyId, mod | User32.MOD_NOREPEAT, vk))
+        var err = Platform.Hotkey(_hwnd, HotkeyId, mod, vk);
+        if (err != 0)
         {
-            int err = Marshal.GetLastWin32Error();
             Log.Error("RegisterHotKey failed, error={Err}, mod={Mod}, key={Key}", err, mod, key);
             RestorePreviousHotkey(hadPrevious, previousModifiers, previousKey);
             return false;
         }
 
         _registered = true;
-        _registeredModifiers = mod | User32.MOD_NOREPEAT;
+        _registeredModifiers = mod;
         _registeredKey = vk;
         Log.Information("Hotkey registered: {Mod}+{Key}", modifiers, key);
         return true;
@@ -66,6 +87,9 @@ public sealed class HotkeyService : IDisposable
 
     public bool CanRegister(string modifiers, string key)
     {
+        if (_hwnd == nint.Zero)
+            return false;
+
         var hadPrevious = _registered;
         var previousModifiers = _registeredModifiers;
         var previousKey = _registeredKey;
@@ -77,11 +101,10 @@ public sealed class HotkeyService : IDisposable
             if (!TryParseHotkey(modifiers, key, out var mod, out var vk))
                 return false;
 
-            registeredCandidate = User32.RegisterHotKey(
-                _hwnd, HotkeyId, mod | User32.MOD_NOREPEAT, vk);
+            var err = Platform.Hotkey(_hwnd, HotkeyId, mod, vk);
+            registeredCandidate = err == 0;
             if (!registeredCandidate)
             {
-                int err = Marshal.GetLastWin32Error();
                 Log.Warning("Hotkey availability check failed, error={Err}, mod={Mod}, key={Key}",
                     err, mod, key);
             }
@@ -91,7 +114,7 @@ public sealed class HotkeyService : IDisposable
         finally
         {
             if (registeredCandidate)
-                User32.UnregisterHotKey(_hwnd, HotkeyId);
+                Platform.Hotkey(_hwnd, HotkeyId, 0, 0);
 
             RestorePreviousHotkey(hadPrevious, previousModifiers, previousKey);
         }
@@ -101,7 +124,7 @@ public sealed class HotkeyService : IDisposable
     {
         if (_registered)
         {
-            User32.UnregisterHotKey(_hwnd, HotkeyId);
+            Platform.Hotkey(_hwnd, HotkeyId, 0, 0);
             _registered = false;
         }
     }
@@ -142,7 +165,7 @@ public sealed class HotkeyService : IDisposable
             return false;
 
         vk = (uint)KeyInterop.VirtualKeyFromKey(parsedKey);
-        return vk != 0;
+        return mod != 0 && vk != 0 && !(parsedKey == Key.V && mod == User32.MOD_CONTROL);
     }
 
     private static bool IsUsableMainKey(Key key)
@@ -160,7 +183,8 @@ public sealed class HotkeyService : IDisposable
         if (!hadPrevious)
             return;
 
-        if (User32.RegisterHotKey(_hwnd, HotkeyId, previousModifiers, previousKey))
+        var err = Platform.Hotkey(_hwnd, HotkeyId, previousModifiers, previousKey);
+        if (err == 0)
         {
             _registered = true;
             _registeredModifiers = previousModifiers;
@@ -169,18 +193,24 @@ public sealed class HotkeyService : IDisposable
         }
         else
         {
-            int err = Marshal.GetLastWin32Error();
             Log.Error("Failed to restore previous hotkey, error={Err}", err);
         }
     }
 
     public void Dispose()
     {
+        ReleaseSource();
+    }
+
+    private void ReleaseSource()
+    {
         Unregister();
         if (_source != null)
         {
-            _source.RemoveHook(WndProc);
+            _source.Dispose();
             _source = null;
         }
+
+        _hwnd = nint.Zero;
     }
 }

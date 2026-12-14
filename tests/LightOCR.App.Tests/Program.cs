@@ -11,12 +11,19 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args.Contains("--clipboard-smoke")) return ClipboardSmoke.Run();
         VerifyRegionCrop();
         VerifyCaptureRemainsBusyUntilRecognitionCompletes();
         VerifyLazyCapture();
+        VerifyInvalidSelection();
         VerifyCoordinatorReload();
+        VerifyClipboardAndStorage();
+        VerifyFileDecode();
+        VerifyHotkeyMessageSink();
 
-        if (args.Contains("--render-ui"))
+        if (args.Contains("--desktop-smoke"))
+            VerifyDesktopCapture();
+        else if (args.Contains("--render-ui"))
             RenderMainWindow();
 
         Console.WriteLine("LightOCR.App regression checks passed.");
@@ -37,6 +44,7 @@ internal static class Program
 
         session.CaptureCompleted += async _ =>
         {
+            Assert(session.FullScreenImage == null, "Snapshot should be released before OCR");
             handlerStarted.TrySetResult();
             await allowCompletion.Task;
         };
@@ -73,8 +81,7 @@ internal static class Program
             ConfidenceThreshold = 0.55f
         };
 
-        coordinator.InitializeAsync(modelDir, config).GetAwaiter().GetResult();
-        coordinator.InitializeAsync(modelDir, config).GetAwaiter().GetResult();
+        var loading = coordinator.InitializeAsync(modelDir, config);
 
         const int width = 64;
         const int height = 32;
@@ -82,7 +89,32 @@ internal static class Program
         var image = new NormalizedImage(width, height, width * 4, pixels, "reload-test");
         var result = coordinator.RecognizeAsync(image).GetAwaiter().GetResult();
 
-        Assert(result != null, "OCR should still work after model reload");
+        loading.GetAwaiter().GetResult();
+        Assert(result != null, "First request must await preload");
+        coordinator.InitializeAsync(modelDir, config with { AutoCopy = false }).GetAwaiter().GetResult();
+        coordinator.InitializeAsync(modelDir, config with { ConfidenceThreshold = 0.7f }).GetAwaiter().GetResult();
+        Assert(coordinator.LoadCount == 1, "Changing flags or threshold should reuse the model");
+        coordinator.InitializeAsync(modelDir, config with { CpuThreads = 2 }).GetAwaiter().GetResult();
+        Assert(coordinator.LoadCount == 2, "Thread count must update the sessions");
+        try
+        {
+            coordinator.InitializeAsync(Path.Combine(modelDir, "missing"), config).GetAwaiter().GetResult();
+            throw new Exception("Invalid model directory was accepted");
+        }
+        catch (InvalidOperationException) { }
+        Assert(coordinator.RecognizeAsync(image).GetAwaiter().GetResult() != null,
+            "Failure must preserve the last working engine");
+
+        using var lazy = new OcrCoordinator(TimeSpan.FromMilliseconds(150));
+        lazy.ConfigureAsync(modelDir, config, load: false).GetAwaiter().GetResult();
+        Assert(lazy.LoadCount == 0, "Lazy mode should not load during setup");
+        var warm = lazy.WarmUpAsync();
+        Assert(lazy.RecognizeAsync(image).GetAwaiter().GetResult() != null, "Concurrent warmup failed");
+        warm.GetAwaiter().GetResult();
+        Assert(lazy.LoadCount == 1, "Concurrent requests must share one initialization");
+        Assert(SpinWait.SpinUntil(() => lazy.State == "空闲已释放", 5000), "Idle release failed");
+        Assert(lazy.RecognizeAsync(image).GetAwaiter().GetResult() != null && lazy.LoadCount == 2,
+            "Idle engine should automatically restart");
         Assert(result!.ImageWidth == width && result.ImageHeight == height,
             "OCR result dimensions are invalid after reload");
     }
@@ -124,16 +156,147 @@ internal static class Program
         var pixels = new byte[stride * height];
         var source = new NormalizedImage(width, height, stride, pixels, "lazy-capture-test");
 
-        var session = new CaptureSessionService(() => source);
+        int screens = 0, regions = 0;
+        var session = new CaptureSessionService(() => { screens++; return source; }, rect =>
+        {
+            regions++;
+            Assert(rect == new Rectangle(2, 2, 10, 10), "Wrong live rectangle");
+            return CaptureService.CaptureRegion(source, rect);
+        });
         Assert(session.BeginCapture(false), "Lazy capture should begin without freezing");
         Assert(session.FullScreenImage == null,
             "Lazy capture should not snapshot until selection completes");
 
         session.UpdateSelection(new Rectangle(2, 2, 10, 10));
         var region = session.CompleteSelectionAsync().GetAwaiter().GetResult();
+        Assert(screens == 0 && regions == 1, "Live capture should only read the selected rectangle");
         Assert(region != null, "Lazy capture should capture on selection completion");
         Assert(region!.Width == 10 && region.Height == 10, "Lazy capture crop size is invalid");
         Assert(session.State == CaptureState.Idle, "Lazy capture should reset to Idle");
+    }
+
+    private static void VerifyInvalidSelection()
+    {
+        var session = new CaptureSessionService(
+            () => new NormalizedImage(20, 20, 80, new byte[1600], "test"), _ => null);
+        foreach (var rect in new[] { Rectangle.Empty, new Rectangle(0, 0, 3, 3),
+                     new Rectangle(0, 0, 5, 10), new Rectangle(0, 0, 8, 5) })
+        {
+            Assert(session.BeginCapture(), "New capture blocked");
+            session.UpdateSelection(rect);
+            Assert(session.CompleteSelectionAsync().GetAwaiter().GetResult() == null, "Invalid crop");
+            Assert(session.State == CaptureState.Idle && session.FullScreenImage == null,
+                "Invalid selection must release the screen and reset");
+        }
+        bool failed = false;
+        session.CaptureFailed += () => failed = true;
+        Assert(session.BeginCapture(false), "Live capture blocked");
+        session.UpdateSelection(new Rectangle(0, 0, 10, 10));
+        session.CompleteSelectionAsync().GetAwaiter().GetResult();
+        Assert(failed && session.State == CaptureState.Idle, "Live failure must reset overlays");
+    }
+
+    private static void VerifyClipboardAndStorage()
+    {
+        int calls = 0;
+        var clipboard = new ClipboardService(_ => ++calls switch
+        {
+            1 => false,
+            2 => throw new System.Runtime.InteropServices.ExternalException(),
+            _ => true
+        });
+        Assert(clipboard.CopyTextAsync("test").GetAwaiter().GetResult() && calls == 3,
+            "Clipboard must retry both busy and failing writes");
+
+        var dir = Directory.CreateTempSubdirectory("LightOCR-tests-");
+        try
+        {
+            var service = new SettingsService(dir.FullName);
+            var settings = new Settings { Ocr = new OcrConfig { PreloadModel = false } };
+            service.Save(settings);
+            Assert(!service.Load<Settings>().Ocr.PreloadModel, "Preload option must persist");
+            var path = Path.Combine(dir.FullName, "history.json");
+            Assert(!settings.Application.SaveHistory && !File.Exists(path), "History must default off");
+            for (int i = 0; i <= 50; ++i)
+                service.SaveHistoryAsync($"文字 {i}").GetAwaiter().GetResult();
+            using var history = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            Assert(history.RootElement.GetArrayLength() == 50 &&
+                history.RootElement[0].GetProperty("Text").GetString() == "文字 50", "History limit");
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static void VerifyFileDecode()
+    {
+        var dir = Directory.CreateTempSubdirectory("LightOCR-images-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "图像.png");
+            using (var bitmap = new Bitmap(800, 100))
+            {
+                bitmap.SetPixel(2, 1, Color.Red);
+                bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            var image = new ImageInputService().FromFileAsync(path).GetAwaiter().GetResult();
+            File.Delete(path);
+            Assert(image?.Preview?.IsFrozen == true && image.Preview.PixelWidth == 400 &&
+                image.BgraBytes[image.Stride + 10] == 255, "Detached preview and full-resolution BGRA");
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static void VerifyHotkeyMessageSink()
+    {
+        using var hotkey = new HotkeyService();
+        hotkey.Initialize();
+    }
+
+    private static void VerifyDesktopCapture()
+    {
+        var app = new System.Windows.Application
+        {
+            ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown
+        };
+        using var hotkey = new HotkeyService();
+        hotkey.Initialize();
+        Assert(hotkey.Register("Ctrl+Alt+Shift", "F22") && !hotkey.Register("Ctrl", "V"),
+            "Clipboard hotkey registration or Ctrl+V protection failed");
+        using var other = new HotkeyService();
+        other.Initialize();
+        Assert(!other.Register("Ctrl+Alt+Shift", "F22"), "Previous shortcut should remain registered");
+        hotkey.Unregister();
+        Assert(other.Register("Ctrl+Alt+Shift", "F22"), "Shortcut was not released");
+        other.Unregister();
+        Console.WriteLine("Hotkey registration, rollback + release OK");
+        var screens = ScreenTopologyService.GetAllScreens();
+        Assert(screens.Length > 0 && screens.All(screen => screen.ScaleFactor > 0), "Invalid screen DPI");
+        var bounds = screens.First(s => s.IsPrimary).Bounds;
+        var test = new System.Windows.Window
+        {
+            Left = 100, Top = 100, Width = 128, Height = 96,
+            ShowActivated = false, ShowInTaskbar = false, Topmost = true,
+            WindowStyle = System.Windows.WindowStyle.None,
+            Background = System.Windows.Media.Brushes.Lime
+        };
+        test.Show();
+        test.UpdateLayout();
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        var timer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
+        var center = test.PointToScreen(new System.Windows.Point(64, 48));
+        var rect = new Rectangle((int)center.X, (int)center.Y, 12, 12);
+        var image = CaptureService.CaptureRect(rect);
+        var desktop = ScreenTopologyService.VirtualScreenBounds();
+        rect.Offset(-desktop.Left, -desktop.Top);
+        var live = CaptureService.CaptureSelection(rect);
+        test.Close();
+        Assert(image?.Preview?.IsFrozen == true && live?.Preview == null &&
+            live != null && image.BgraBytes.SequenceEqual(live.BgraBytes) &&
+            image.BgraBytes[1] > 200 && image.BgraBytes[0] < 50 && image.BgraBytes[2] < 50,
+            "Desktop capture did not read the green test window");
+        Console.WriteLine($"Desktop capture OK on {screens.Length} screen(s), primary {bounds.Size}");
     }
 
     private static void RenderMainWindow()

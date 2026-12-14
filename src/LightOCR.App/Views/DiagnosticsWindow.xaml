@@ -11,7 +11,7 @@
                 <StackPanel>
                     <Label Content="{Binding AppVersion}" />
                     <Label Content="{Binding NativeApiVersion}" />
-                    <Label Content="{Binding OcrEngineState}" />
+                    <Label Content="{Binding Engine.State}" ContentStringFormat="OCR 引擎状态：{0}" />
                 </StackPanel>
             </GroupBox>
 

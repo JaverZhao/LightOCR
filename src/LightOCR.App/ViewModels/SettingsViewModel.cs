@@ -11,6 +11,11 @@ public partial class SettingsViewModel : ObservableObject
 {
     private readonly SettingsService _settingsService;
     private readonly HotkeyService _hotkey;
+    private readonly HotkeyService _pasteHotkey;
+    [ObservableProperty]
+    private string _pasteHotkeyText = "Alt + Shift + V";
+    [ObservableProperty]
+    private bool _enablePasteHotkey;
     private readonly Func<Settings, Task>? _settingsApplied;
     private Settings _original = Settings.Default;
 
@@ -39,6 +44,12 @@ public partial class SettingsViewModel : ObservableObject
     private bool _saveHistory;
 
     [ObservableProperty]
+    private bool _preloadModel;
+
+    [ObservableProperty]
+    private bool _unloadWhenIdle;
+
+    [ObservableProperty]
     private bool _freezeScreenOnHotkey = true;
 
 
@@ -48,10 +59,12 @@ public partial class SettingsViewModel : ObservableObject
     public SettingsViewModel(
         SettingsService settingsService,
         HotkeyService hotkey,
+        HotkeyService pasteHotkey,
         Func<Settings, Task>? settingsApplied = null)
     {
         _settingsService = settingsService;
         _hotkey = hotkey;
+        _pasteHotkey = pasteHotkey;
         _settingsApplied = settingsApplied;
 
         LoadFromSettings(_settingsService.Load<Settings>());
@@ -61,6 +74,9 @@ public partial class SettingsViewModel : ObservableObject
     {
         _original = s;
         HotkeyText = string.Join(" + ", s.Hotkey.Modifiers) + " + " + s.Hotkey.Key;
+        EnablePasteHotkey = s.PasteHotkey != null;
+        PasteHotkeyText = s.PasteHotkey is { } paste
+            ? string.Join(" + ", paste.Modifiers) + " + " + paste.Key : "Alt + Shift + V";
         AutoCopy = s.Ocr.AutoCopy;
         ShowMainWindowAfterRecognition = s.Ocr.ShowMainWindowAfterRecognition;
         ConfidenceThreshold = s.Ocr.ConfidenceThreshold;
@@ -68,6 +84,8 @@ public partial class SettingsViewModel : ObservableObject
         StartWithWindows = s.Application.StartWithWindows;
         StartMinimized = s.Application.StartMinimized;
         SaveHistory = s.Application.SaveHistory;
+        PreloadModel = s.Ocr.PreloadModel;
+        UnloadWhenIdle = s.Ocr.UnloadWhenIdle;
         FreezeScreenOnHotkey = s.Capture.FreezeScreenOnHotkey;
     }
 
@@ -76,14 +94,31 @@ public partial class SettingsViewModel : ObservableObject
         HotkeyStatus = "按下新的快捷键组合...";
     }
 
-    public void SetHotkey(string[] modifiers, string key)
+    public void SetHotkey(string[] modifiers, string key, bool paste)
     {
         var mods = string.Join(" + ", modifiers);
-        HotkeyText = $"{mods} + {key}";
+        if (paste) PasteHotkeyText = $"{mods} + {key}";
+        else HotkeyText = $"{mods} + {key}";
 
-        HotkeyStatus = _hotkey.CanRegister(string.Join("+", modifiers), key)
+        HotkeyStatus = (paste ? _pasteHotkey : _hotkey).CanRegister(string.Join("+", modifiers), key)
             ? "快捷键可用"
             : "快捷键冲突，请选择其他组合";
+    }
+
+    private static HotkeyConfig Parse(string text)
+    {
+        var parts = text.Split(" + ", StringSplitOptions.TrimEntries);
+        return new HotkeyConfig { Modifiers = parts[..^1], Key = parts[^1] };
+    }
+
+    private static bool Same(HotkeyConfig? a, HotkeyConfig? b) =>
+        a == null || b == null ? a == b : a.Key == b.Key && a.Modifiers.SequenceEqual(b.Modifiers);
+
+    private static bool Bind(HotkeyService hotkey, HotkeyConfig? config)
+    {
+        if (config != null) return hotkey.Register(string.Join("+", config.Modifiers), config.Key);
+        hotkey.Unregister();
+        return true;
     }
 
     [RelayCommand]
@@ -92,18 +127,16 @@ public partial class SettingsViewModel : ObservableObject
         var s = new Settings
         {
             SchemaVersion = 1,
-            Hotkey = new HotkeyConfig
-            {
-                Modifiers = HotkeyText.Split(new[] { " + " }, StringSplitOptions.None)[..^1],
-                Key = HotkeyText.Split(new[] { " + " }, StringSplitOptions.None)[^1]
-            },
+            Hotkey = Parse(HotkeyText),
+            PasteHotkey = EnablePasteHotkey ? Parse(PasteHotkeyText) : null,
             Ocr = new OcrConfig
             {
                 AutoCopy = AutoCopy,
                 ShowMainWindowAfterRecognition = ShowMainWindowAfterRecognition,
                 ConfidenceThreshold = ConfidenceThreshold,
                 CpuThreads = CpuThreads,
-                PreloadModel = true
+                PreloadModel = PreloadModel,
+                UnloadWhenIdle = UnloadWhenIdle
             },
             Application = new AppConfig
             {
@@ -118,34 +151,45 @@ public partial class SettingsViewModel : ObservableObject
             }
         };
 
-        // Apply hotkey changes
-        var mods = string.Join("+", s.Hotkey.Modifiers);
-        if (!_hotkey.Register(mods, s.Hotkey.Key))
+        var previous = _settingsService.Load<Settings>();
+        var hotkeyChanged = !Same(previous.Hotkey, s.Hotkey);
+        var pasteChanged = !Same(previous.PasteHotkey, s.PasteHotkey);
+        void Rollback()
         {
-            HotkeyStatus = "快捷键注册失败，设置未保存";
+            if (hotkeyChanged) _hotkey.Unregister();
+            if (pasteChanged) _pasteHotkey.Unregister();
+            if (hotkeyChanged) Bind(_hotkey, previous.Hotkey);
+            if (pasteChanged) Bind(_pasteHotkey, previous.PasteHotkey);
+        }
+        if (hotkeyChanged) _hotkey.Unregister();
+        if (pasteChanged) _pasteHotkey.Unregister();
+        if ((hotkeyChanged && !Bind(_hotkey, s.Hotkey)) ||
+            (pasteChanged && !Bind(_pasteHotkey, s.PasteHotkey)))
+        {
+            Rollback();
+            HotkeyStatus = "快捷键冲突或不可用，设置未保存";
             return;
         }
 
-        _settingsService.Save(s);
-
-        // Apply startup
-        if (s.Application.StartWithWindows)
-            StartupService.Enable();
-        else
-            StartupService.Disable();
-
-        if (_settingsApplied != null)
+        try
         {
-            try
-            {
-                await _settingsApplied(s);
-            }
-            catch (Exception ex)
-            {
-                Log.Error(ex, "Settings saved, but OCR reload failed");
-                HotkeyStatus = "已保存，但 OCR 模型重载失败";
-                return;
-            }
+            _settingsService.Save(s);
+            if (_settingsApplied != null) await _settingsApplied(s);
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Failed to apply settings");
+            Rollback();
+            try { _settingsService.Save(previous); }
+            catch (Exception restore) { Log.Error(restore, "Failed to restore settings"); }
+            HotkeyStatus = "设置应用失败，请检查模型或目录权限";
+            return;
+        }
+
+        if (s.Application.StartWithWindows != previous.Application.StartWithWindows)
+        {
+            if (s.Application.StartWithWindows) StartupService.Enable();
+            else StartupService.Disable();
         }
 
         _original = s;

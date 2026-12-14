@@ -22,7 +22,7 @@ public static class ScreenTopologyService
             WorkingArea = s.WorkingArea,
             DeviceName = s.DeviceName,
             IsPrimary = s.Primary,
-            ScaleFactor = DpiService.GetScaleFactor(IntPtr.Zero)
+            ScaleFactor = DpiService.GetScaleFactor(s.Bounds.Location)
         }).ToArray();
     }
 

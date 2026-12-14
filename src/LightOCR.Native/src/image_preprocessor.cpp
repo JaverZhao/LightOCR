@@ -1,37 +1,33 @@
 #include "image_preprocessor.h"
-#include <cstring>
 #include <algorithm>
+#include <cmath>
 
-std::vector<std::uint8_t> ImagePreprocessor::BgraToBgr(
-    const std::uint8_t* bgra, int width, int height, int stride) {
-    std::vector<std::uint8_t> bgr(width * height * 3);
-    for (int y = 0; y < height; ++y) {
-        const auto* src = bgra + y * stride;
-        auto* dst = bgr.data() + y * width * 3;
-        for (int x = 0; x < width; ++x) {
-            dst[x * 3 + 0] = src[x * 4 + 0];
-            dst[x * 3 + 1] = src[x * 4 + 1];
-            dst[x * 3 + 2] = src[x * 4 + 2];
+std::vector<uint8_t> ImagePreprocessor::ResizeBgraToBgr(
+    const uint8_t* bgra, int stride, int width, int height, int dst_w, int dst_h) {
+    std::vector<uint8_t> resized(dst_w * dst_h * 3);
+    for (int y = 0; y < dst_h; ++y) {
+        const float src_y = (y + 0.5f) * height / dst_h - 0.5f;
+        const int y0 = std::clamp(static_cast<int>(std::floor(src_y)), 0, height - 1);
+        const int y1 = std::min(y0 + 1, height - 1);
+        const float fy = std::clamp(src_y - std::floor(src_y), 0.0f, 1.0f);
+        for (int x = 0; x < dst_w; ++x) {
+            const float src_x = (x + 0.5f) * width / dst_w - 0.5f;
+            const int x0 = std::clamp(static_cast<int>(std::floor(src_x)), 0, width - 1);
+            const int x1 = std::min(x0 + 1, width - 1);
+            const float fx = std::clamp(src_x - std::floor(src_x), 0.0f, 1.0f);
+            int dst_idx = (y * dst_w + x) * 3;
+            for (int c = 0; c < 3; ++c) {
+                const float top =
+                    bgra[static_cast<size_t>(y0) * stride + x0 * 4 + c] * (1.0f - fx) +
+                    bgra[static_cast<size_t>(y0) * stride + x1 * 4 + c] * fx;
+                const float bottom =
+                    bgra[static_cast<size_t>(y1) * stride + x0 * 4 + c] * (1.0f - fx) +
+                    bgra[static_cast<size_t>(y1) * stride + x1 * 4 + c] * fx;
+                resized[dst_idx + c] = static_cast<uint8_t>(
+                    std::clamp(top * (1.0f - fy) + bottom * fy, 0.0f, 255.0f));
+            }
         }
     }
-    return bgr;
-}
 
-std::vector<std::uint8_t> ImagePreprocessor::Crop(
-    const std::uint8_t* bgr, int width, int height,
-    int x, int y, int crop_w, int crop_h) {
-    x = std::max(0, x);
-    y = std::max(0, y);
-    crop_w = std::min(crop_w, width - x);
-    crop_h = std::min(crop_h, height - y);
-
-    if (crop_w <= 0 || crop_h <= 0) return {};
-
-    std::vector<std::uint8_t> cropped(crop_w * crop_h * 3);
-    for (int row = 0; row < crop_h; ++row) {
-        const auto* src = bgr + (y + row) * width * 3 + x * 3;
-        auto* dst = cropped.data() + row * crop_w * 3;
-        std::memcpy(dst, src, crop_w * 3);
-    }
-    return cropped;
+    return resized;
 }

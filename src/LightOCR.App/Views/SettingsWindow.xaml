@@ -29,6 +29,14 @@
                                      BorderBrush="{StaticResource HairlineBrush}"
                                      BorderThickness="1" Cursor="Hand"
                                      PreviewMouseDown="HotkeyBox_OnPreviewMouseDown" />
+                            <CheckBox Content="启用全局快捷键识别剪贴板图片" IsChecked="{Binding EnablePasteHotkey}"
+                                      FontSize="13" Margin="0,12,0,6" />
+                            <TextBox Text="{Binding PasteHotkeyText, Mode=OneWay}" x:Name="PasteHotkeyBox"
+                                     IsReadOnly="True" IsEnabled="{Binding EnablePasteHotkey}" Padding="8,6"
+                                     Background="{StaticResource PanelMutedBrush}"
+                                     BorderBrush="{StaticResource HairlineBrush}"
+                                     BorderThickness="1" Cursor="Hand"
+                                     PreviewMouseDown="HotkeyBox_OnPreviewMouseDown" />
                             <TextBlock Text="{Binding HotkeyStatus}"
                                        FontSize="11" Foreground="{StaticResource AccentBrush}" Margin="0,6,0,0" />
                         </StackPanel>
@@ -59,6 +67,10 @@
                             <CheckBox Content="识别完成后显示主界面" IsChecked="{Binding ShowMainWindowAfterRecognition}"
                                       FontSize="14" Margin="0,0,0,14" />
 
+                            <CheckBox Content="启动时预加载模型" IsChecked="{Binding PreloadModel}"
+                                      FontSize="14" Margin="0,0,0,10" />
+                            <CheckBox Content="空闲 10 分钟后释放模型，下次识别自动加载" IsChecked="{Binding UnloadWhenIdle}"
+                                      FontSize="14" Margin="0,0,0,14" />
                             <Grid Margin="0,4,0,8">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto" SharedSizeGroup="Label" />
@@ -107,7 +119,7 @@
                                       FontSize="14" Margin="0,0,0,10" />
                             <CheckBox Content="启动后最小化到托盘" IsChecked="{Binding StartMinimized}"
                                       FontSize="14" Margin="0,0,0,10" />
-                            <CheckBox Content="保存识别历史" IsChecked="{Binding SaveHistory}"
+                            <CheckBox Content="在本地保存最近 50 条识别文本（history.json）" IsChecked="{Binding SaveHistory}"
                                       FontSize="14" Margin="0,0,0,0" />
                         </StackPanel>
                     </StackPanel>

@@ -1,5 +1,4 @@
 using LightOCR.App.Infrastructure;
-using LightOCR.App.Interop;
 using LightOCR.App.Models;
 using LightOCR.App.Views;
 using Serilog;
@@ -18,13 +17,22 @@ public sealed class AppLifetimeService : IDisposable
     private readonly ClipboardService _clipboard = new();
     private readonly ImageInputService _imageInput = new();
     private readonly HotkeyService _hotkey = new();
+    private readonly HotkeyService _pasteHotkey = new();
     private readonly CaptureSessionService _captureSession = new();
     private Settings _settings = Settings.Default;
     private ToastWindow? _currentToast;
     private bool _disposed;
+    private bool _preparing;
+    private bool _restoreMain;
+    private readonly List<Window> _hiddenWindows = new();
+    private readonly ViewModels.MainViewModel _model;
 
     public AppLifetimeService()
     {
+        _model = new ViewModels.MainViewModel(_imageInput, _ocr, _clipboard, BeginScreenshot,
+            _settingsService, OnShowSettings, OnShowWindow, () => _settings,
+            text => { if (_mainWindow?.IsVisible != true && !_disposed) ShowToast(text); });
+        _captureSession.CaptureFailed += OnCaptureFailed;
         _captureSession.CaptureCompleted += OnCaptureCompleted;
         _captureSession.CaptureCancelled += OnCaptureCancelled;
     }
@@ -59,6 +67,7 @@ public sealed class AppLifetimeService : IDisposable
 
         _tray.Initialize();
         _tray.ScreenshotRequested += () => _ = BeginScreenshot();
+        _tray.PasteRequested += () => _model.PasteImageCommand.Execute(null);
         _tray.OpenImageRequested += () => _ = OnOpenImage();
         _tray.ShowWindowRequested += OnShowWindow;
         _tray.SettingsRequested += OnShowSettings;
@@ -68,7 +77,9 @@ public sealed class AppLifetimeService : IDisposable
 
         RegisterGlobalHotkey();
 
-        if (!_settings.Application.StartMinimized)
+        if (args.Length > 0 && File.Exists(args[0]))
+            _ = OpenImageAsync(args[0]);
+        else if (!_settings.Application.StartMinimized && !args.Contains("--background"))
             OnShowWindow();
 
         sw.Stop();
@@ -78,114 +89,129 @@ public sealed class AppLifetimeService : IDisposable
 
     private void RegisterGlobalHotkey()
     {
-        var win = new Window { Width = 0, Height = 0, WindowStyle = WindowStyle.None,
-            ShowInTaskbar = false };
-        win.Show(); win.Hide();
-        _hotkey.Initialize(win);
-        _hotkey.HotkeyPressed += () => _ = BeginScreenshot();
+        try
+        {
+            _hotkey.Initialize();
+            _hotkey.HotkeyPressed += () => _ = BeginScreenshot();
 
-        var hk = _settings.Hotkey;
-        if (!_hotkey.Register(string.Join("+", hk.Modifiers), hk.Key))
-            Log.Warning("Hotkey registration failed");
+            _pasteHotkey.Initialize();
+            _pasteHotkey.HotkeyPressed += () => _model.PasteImageCommand.Execute(null);
+            var hk = _settings.Hotkey;
+            if (!_hotkey.Register(string.Join("+", hk.Modifiers), hk.Key))
+            {
+                Log.Warning("Hotkey registration failed");
+                ShowToast("截图快捷键已被占用，请在设置中更换");
+            }
+            if (_settings.PasteHotkey is { } paste &&
+                !_pasteHotkey.Register(string.Join("+", paste.Modifiers), paste.Key))
+                ShowToast("剪贴板识别快捷键不可用，请在设置中更换");
+        }
+        catch (Exception ex)
+        {
+            // A global shortcut is optional. Keep the tray and main window usable
+            // even if Windows cannot create the message sink on this machine.
+            Log.Error(ex, "Hotkey initialization failed; continuing without a global hotkey");
+        }
     }
 
     private async Task InitializeOcrAsync()
     {
         try
         {
-            var modelDir = ResolveModelDir();
-            if (modelDir != null)
-            {
-                await _ocr.InitializeAsync(modelDir, _settings.Ocr);
-                Log.Information("OCR engine ready from {Dir}", modelDir);
-
-                // Notify main window
-                App.Current.Dispatcher.Invoke(() =>
-                {
-                    if (_mainWindow?.DataContext is ViewModels.MainViewModel vm)
-                        vm.OnOcrReady();
-                });
-            }
-            else
-            {
-                Log.Warning("OCR model directory not found");
-            }
+            await _ocr.ConfigureAsync(ResolveModelDir(), _settings.Ocr, _settings.Ocr.PreloadModel);
         }
         catch (Exception ex)
         {
             Log.Error(ex, "OCR init failed");
+            if (!_disposed) ShowToast("OCR 模型加载失败，请查看诊断信息");
         }
     }
 
-    private static string? ResolveModelDir()
+    internal static string ResolveModelDir()
     {
-        // Priority 1: next to the exe (packaged build)
-        var d1 = Path.Combine(AppContext.BaseDirectory, "models", "onnx_medium");
-        if (Directory.Exists(d1)) return d1;
-
-        // Priority 2: dev directory relative to output (bin/Debug/net8.0-windows/win-x64/ -> repo root)
-        var d2 = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
+        var packaged = Path.Combine(AppContext.BaseDirectory, "models", "onnx_medium");
+        if (Directory.Exists(packaged)) return packaged;
+        var dev = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,
             @"..\..\..\..\..\..\models\onnx_medium"));
-        if (Directory.Exists(d2)) return d2;
+        return Directory.Exists(dev) ? dev : packaged;
+    }
 
-        // Priority 3: flat model names (packaged naming)
-        var d3 = Path.Combine(AppContext.BaseDirectory, "models", "onnx_medium");
-        if (File.Exists(Path.Combine(d3, "det_inference.onnx"))) return d3;
-
-        return null;
+    private async Task WarmUpAsync()
+    {
+        try { await _ocr.WarmUpAsync(); }
+        catch (Exception ex) { Log.Warning(ex, "Capture warm-up failed"); }
     }
 
     private async Task BeginScreenshot()
     {
-        if (_captureSession.State != CaptureState.Idle)
+        if (_preparing || _captureSession.State != CaptureState.Idle || _model.IsBusy)
         {
-            ShowToast("已有截图任务进行中");
+            ShowToast("已有截图或识别任务进行中");
             return;
         }
 
-        foreach (Window w in App.Current.Windows)
-            if (w.IsVisible)
-                w.Hide();
-        await Task.Delay(100);
-
-        var freezeScreen = _settings.Capture.FreezeScreenOnHotkey;
-        if (!_captureSession.BeginCapture(freezeScreen))
+        _preparing = true;
+        try
         {
-            ShowToast("截图失败");
-            OnShowWindow();
-            return;
+            _ = WarmUpAsync();
+            _restoreMain = _mainWindow?.IsVisible == true;
+            bool hidden = false;
+            foreach (var window in App.Current.Windows.OfType<Window>().Where(w => w.IsVisible).ToArray())
+            {
+                if (window != _mainWindow && window is not ToastWindow)
+                    _hiddenWindows.Add(window);
+                window.Hide();
+                hidden = true;
+            }
+            if (hidden) await CaptureService.WaitForDesktopAsync();
+            if (_disposed) return;
+            var freeze = _settings.Capture.FreezeScreenOnHotkey;
+            if (!_captureSession.BeginCapture(freeze))
+            {
+                OnCaptureFailed();
+                return;
+            }
+            var bounds = ScreenTopologyService.VirtualScreenBounds();
+            foreach (var screen in ScreenTopologyService.GetAllScreens())
+                new CaptureOverlayWindow(_captureSession, screen.Bounds, bounds,
+                    screen.ScaleFactor, freeze).Show();
         }
-
-        var virtualBounds = ScreenTopologyService.VirtualScreenBounds();
-        foreach (var screen in ScreenTopologyService.GetAllScreens())
+        catch (Exception ex)
         {
-            var overlay = new CaptureOverlayWindow(
-                _captureSession, screen.Bounds, virtualBounds, screen.ScaleFactor,
-                freezeScreen);
-            overlay.Show();
+            Log.Error(ex, "Screenshot failed");
+            _captureSession.Reset();
+            OnCaptureFailed();
         }
+        finally { _preparing = false; }
     }
 
-    private async Task OnCaptureCompleted(NormalizedImage image)
+    private Task OnCaptureCompleted(NormalizedImage image)
     {
-        CloseCaptureOverlays();
-        EnsureMainWindow();
-
-        if (_mainWindow?.DataContext is ViewModels.MainViewModel vm)
-            await vm.RecognizeCapturedImageAsync(image);
+        FinishCapture(restoreMain: false);
+        return _model.RecognizeCapturedImageAsync(image);
     }
 
     private void OnCaptureCancelled()
     {
-        CloseCaptureOverlays();
-        OnShowWindow();
-        ShowToast("已取消截图");
+        FinishCapture(restoreMain: true);
+        _model.StatusText = "已取消截图";
     }
 
-    private static void CloseCaptureOverlays()
+    private void OnCaptureFailed()
     {
-        foreach (Window window in App.Current.Windows.OfType<CaptureOverlayWindow>().ToArray())
-            window.Close();
+        FinishCapture(restoreMain: true);
+        ShowToast("截图失败，请重试");
+    }
+
+    private void FinishCapture(bool restoreMain)
+    {
+        foreach (var overlay in App.Current.Windows.OfType<CaptureOverlayWindow>().ToArray())
+            overlay.Close();
+        if (_disposed) return;
+        if (restoreMain && _restoreMain) OnShowWindow();
+        foreach (var window in _hiddenWindows)
+            if (App.Current.Windows.Cast<Window>().Contains(window)) window.Show();
+        _hiddenWindows.Clear();
     }
 
     public void ShowToast(string text)
@@ -215,11 +241,8 @@ public sealed class AppLifetimeService : IDisposable
 
     private async Task OpenImageAsync(string path)
     {
-        var image = await _imageInput.FromFileAsync(path);
-        if (image == null) return;
         OnShowWindow();
-        if (_mainWindow?.DataContext is ViewModels.MainViewModel vm)
-            await vm.RecognizeCapturedImageAsync(image);
+        await _model.LoadAndOcrAsync(path);
     }
 
     private Views.MainWindow? _mainWindow;
@@ -229,6 +252,7 @@ public sealed class AppLifetimeService : IDisposable
         if (!EnsureMainWindow())
             return;
 
+        _model.EnsurePreview();
         _mainWindow!.Show();
         if (_mainWindow.WindowState == WindowState.Minimized)
             _mainWindow.WindowState = WindowState.Normal;
@@ -243,10 +267,12 @@ public sealed class AppLifetimeService : IDisposable
         Log.Debug("Creating main window");
         try
         {
-            _mainWindow = new Views.MainWindow(
-                _imageInput, _ocr, _clipboard, BeginScreenshot, _settingsService, OnShowSettings,
-                OnShowWindow);
-            _mainWindow.Closed += (_, _) => _mainWindow = null;
+            _mainWindow = new Views.MainWindow(_model);
+            _mainWindow.Closed += (_, _) =>
+            {
+                _mainWindow = null;
+                _model.ImagePreview = null;
+            };
             return true;
         }
         catch (Exception ex)
@@ -261,20 +287,22 @@ public sealed class AppLifetimeService : IDisposable
         foreach (Window w in App.Current.Windows)
             if (w is SettingsWindow) { w.Activate(); return; }
 
-        var sw = new SettingsWindow(_settingsService, _hotkey, OnSettingsAppliedAsync);
+        var sw = new SettingsWindow(_settingsService, _hotkey, _pasteHotkey, OnSettingsAppliedAsync);
         sw.Show();
     }
 
     private async Task OnSettingsAppliedAsync(Settings settings)
     {
-        _settings = settings;
-        var modelDir = ResolveModelDir();
-        if (modelDir != null)
+        var previous = _settings.Ocr;
+        var next = settings.Ocr;
+        if (previous.CpuThreads != next.CpuThreads ||
+            previous.ConfidenceThreshold != next.ConfidenceThreshold ||
+            previous.UnloadWhenIdle != next.UnloadWhenIdle ||
+            previous.PreloadModel != next.PreloadModel)
         {
-            await _ocr.InitializeAsync(modelDir, settings.Ocr);
-            if (_mainWindow?.DataContext is ViewModels.MainViewModel vm)
-                vm.OnOcrReady();
+            await _ocr.ConfigureAsync(ResolveModelDir(), next, !previous.PreloadModel && next.PreloadModel);
         }
+        _settings = settings;
     }
 
     private void OnExit()
@@ -288,11 +316,9 @@ public sealed class AppLifetimeService : IDisposable
         return Task.CompletedTask;
     }
 
-    private static void InitializeLogging()
+    private void InitializeLogging()
     {
-        var appData = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "LightOCR", "logs");
+        var appData = Path.Combine(_settingsService.DataDirectory, "logs");
         Directory.CreateDirectory(appData);
         Log.Logger = new LoggerConfiguration()
             .MinimumLevel.Information()
@@ -307,8 +333,10 @@ public sealed class AppLifetimeService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _captureSession.CaptureFailed -= OnCaptureFailed;
         _captureSession.CaptureCompleted -= OnCaptureCompleted;
         _captureSession.CaptureCancelled -= OnCaptureCancelled;
+        _pasteHotkey.Dispose();
         _hotkey.Dispose(); _ocr.Dispose(); _tray.Dispose(); _guard.Dispose();
     }
 }

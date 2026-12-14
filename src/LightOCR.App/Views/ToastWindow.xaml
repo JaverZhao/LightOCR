@@ -6,7 +6,7 @@
         WindowStartupLocation="Manual"
         ShowInTaskbar="False"
         Topmost="True"
-        Width="Auto" Height="Auto">
+        SizeToContent="WidthAndHeight">
     <Border x:Name="ToastBorder"
             Background="#CC333333"
             CornerRadius="8" Padding="16,10">

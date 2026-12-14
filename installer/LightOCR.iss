@@ -2,11 +2,11 @@
 ; Requires Inno Setup 6+
 
 #define MyAppName "LightOCR"
-#define MyAppVersion "1.0.0"
+#define MyAppVersion "2.0.0"
 #define MyAppPublisher "LightOCR Team"
 #define MyAppURL "https://github.com/lightocr"
 #define MyAppExeName "LightOCR.exe"
-#define MySourceDir "..\publish\LightOCR-1.0.0-win-x64"
+#define MySourceDir "..\publish\LightOCR-2.0.0-win-x64"
 
 [Setup]
 AppId={{B8F7C4A3-9E2D-4F61-9C8B-1A2D3E4F5678}
@@ -33,9 +33,11 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: desktopicon; Description: "创建桌面快捷方式"; GroupDescription: "快捷方式："
 Name: startup; Description: "开机启动 LightOCR"; GroupDescription: "启动选项："
 
+[InstallDelete]
+Type: files; Name: "{app}\portable.flag"
+
 [Files]
-Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "{#MySourceDir}\models\*"; DestDir: "{app}\models"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "portable.flag,data\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -44,9 +46,6 @@ Name: "{userdesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: de
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 LightOCR"; Flags: nowait postinstall skipifsilent
-
-[UninstallRun]
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall"; Flags: runhidden
 
 [Code]
 procedure CurStepChanged(CurStep: TSetupStep);

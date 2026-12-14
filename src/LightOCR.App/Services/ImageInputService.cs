@@ -1,3 +1,4 @@
+using LightOCR.App.Interop;
 using LightOCR.App.Models;
 using Serilog;
 using System.IO;
@@ -8,108 +9,59 @@ namespace LightOCR.App.Services;
 
 public class ImageInputService
 {
-    private const int MaxDimension = 10000;
-    private const int MaxPixels = 80_000_000;
+    private static readonly int[] RetryMs = [20, 50, 100, 180];
 
     public async Task<NormalizedImage?> FromFileAsync(string filePath)
     {
-        if (!File.Exists(filePath))
-        {
-            Log.Warning("File not found: {Path}", filePath);
-            return null;
-        }
-
         try
         {
-            var ext = Path.GetExtension(filePath).ToLowerInvariant();
-            var supported = new[] { ".png", ".jpg", ".jpeg", ".bmp", ".webp" };
-            if (!supported.Contains(ext))
+            return await Task.Run(() =>
             {
-                Log.Warning("Unsupported format: {Ext}", ext);
-                return null;
-            }
-
-            var data = await File.ReadAllBytesAsync(filePath);
-            return DecodeImage(data, Path.GetFileName(filePath));
+                if (!File.Exists(filePath)) return null;
+                var image = Platform.Open(filePath);
+                return image == null ? null : WithPreview(image);
+            });
         }
         catch (Exception ex)
         {
-            Log.Error(ex, "Failed to load image: {Path}", filePath);
+            Log.Error(ex, "Image decode failed");
             return null;
         }
     }
 
-    public Task<NormalizedImage?> FromClipboardAsync()
+    internal async Task<(NormalizedImage? Image, uint Sequence, string? Error)> ReadClipboardAsync(uint sequence)
     {
-        try
+        for (int i = 0; ; i++)
         {
-            var dataObject = System.Windows.Clipboard.GetDataObject();
-            if (dataObject?.GetDataPresent(DataFormats.Bitmap) == true)
+            var result = await Task.Run(() =>
             {
-                if (dataObject.GetData(DataFormats.Bitmap) is System.Drawing.Bitmap bitmap)
-                {
-                    using var ms = new MemoryStream();
-                    bitmap.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
-                    var data = ms.ToArray();
-                    return Task.FromResult(DecodeImage(data, "剪贴板"));
-                }
+                var read = Platform.Paste(sequence);
+                return (read.Status, Image: read.Image == null ? null : WithPreview(read.Image), read.Sequence);
+            });
+            sequence = result.Sequence;
+            if (result.Image != null) return (result.Image, sequence, null);
+            if (result.Status == PlatformStatus.Busy && i < RetryMs.Length)
+            {
+                await Task.Delay(RetryMs[i]);
+                continue;
             }
-            return Task.FromResult<NormalizedImage?>(null);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(ex, "Failed to paste image");
-            return Task.FromResult<NormalizedImage?>(null);
+            return (null, sequence, result.Status switch
+            {
+                PlatformStatus.NoImage => "剪贴板中没有图片，请先复制截图或图片文件",
+                PlatformStatus.Busy => "剪贴板正被占用，请稍后重试",
+                PlatformStatus.TooLarge => "图片尺寸过大，请缩小选区",
+                PlatformStatus.Changed => "剪贴板内容已更新，请重新粘贴",
+                _ => "无法读取剪贴板中的图片，请重新复制"
+            });
         }
     }
 
-    private static NormalizedImage? DecodeImage(byte[] data, string sourceName)
+    private static NormalizedImage WithPreview(NormalizedImage image)
     {
-        var ms = new MemoryStream(data);
-        var decoder = BitmapDecoder.Create(ms, BitmapCreateOptions.None,
-            BitmapCacheOption.OnLoad);
-
-        var frame = decoder.Frames[0];
-        int w = frame.PixelWidth;
-        int h = frame.PixelHeight;
-
-        if (w > MaxDimension || h > MaxDimension || w * h > MaxPixels)
-        {
-            Log.Warning("Image too large: {W}x{H}", w, h);
-            return null;
-        }
-
-        var bgra = new byte[w * h * 4];
-        var stride = w * 4;
-
-        if (frame.Format == PixelFormats.Bgra32)
-        {
-            frame.CopyPixels(bgra, stride, 0);
-        }
-        else
-        {
-            var formatted = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
-            formatted.CopyPixels(bgra, stride, 0);
-        }
-
-        var preview = CreatePreview(frame, w, h);
-
-        return new NormalizedImage(w, h, stride, bgra, sourceName, preview);
-    }
-
-    private static BitmapSource CreatePreview(BitmapSource frame, int w, int h)
-    {
-        const int maxPreview = 400;
-        if (w <= maxPreview && h <= maxPreview)
-            return frame;
-
-        double scale = Math.Min((double)maxPreview / w, (double)maxPreview / h);
-        int pw = (int)(w * scale);
-        int ph = (int)(h * scale);
-
-        var scaled = new TransformedBitmap(frame,
-            new ScaleTransform(scale, scale));
-        scaled.Freeze();
-        return scaled;
+        var small = Platform.Preview(image);
+        var frame = BitmapSource.Create(small.Width, small.Height, 96, 96,
+            PixelFormats.Bgra32, null, small.BgraBytes, small.Stride);
+        frame.Freeze();
+        return image with { Preview = frame };
     }
 }

@@ -1,87 +1,47 @@
+using LightOCR.App.Interop;
 using Serilog;
-using System.Runtime.InteropServices;
-using System.Windows;
 
 namespace LightOCR.App.Services;
 
 public class ClipboardService
 {
-    private static readonly int[] RetryDelaysMs = { 50, 100, 200 };
+    private readonly Func<string, uint, PlatformStatus> _write;
+    private static readonly int[] RetryDelaysMs = [50, 100, 200];
 
-    public async Task<bool> CopyTextAsync(string text)
+    public ClipboardService() : this((text, expected) => Platform.Copy(text, (nuint)text.Length, expected)) { }
+
+    internal ClipboardService(Func<string, bool> write) : this((text, _) =>
+        write(text) ? PlatformStatus.Ok : PlatformStatus.Busy) { }
+
+    internal ClipboardService(Func<string, uint, PlatformStatus> write) => _write = write;
+
+    public async Task<bool> CopyTextAsync(string text) =>
+        await WriteAsync(text, 0) == PlatformStatus.Ok;
+
+    internal async Task<PlatformStatus> AutoCopyAsync(string text, uint expected, CancellationToken token = default) =>
+        expected == 0 ? PlatformStatus.Changed : await WriteAsync(text, expected, token);
+
+    private async Task<PlatformStatus> WriteAsync(string text, uint expected, CancellationToken token = default)
     {
-        if (string.IsNullOrEmpty(text)) return false;
-
-        for (int i = 0; i < RetryDelaysMs.Length; i++)
+        if (string.IsNullOrEmpty(text)) return PlatformStatus.Invalid;
+        for (var attempt = 0; ; attempt++)
         {
+            token.ThrowIfCancellationRequested();
             try
             {
-                return await SetClipboardWin32(text);
-            }
-            catch (Exception ex) when (i < RetryDelaysMs.Length - 1)
-            {
-                Log.Warning(ex, "Clipboard retry {I}/{Max}", i + 1, RetryDelaysMs.Length);
-                await Task.Delay(RetryDelaysMs[i]);
+                var result = _write(text, expected);
+                if (result != PlatformStatus.Busy || attempt == RetryDelaysMs.Length)
+                    return result;
             }
             catch (Exception ex)
             {
-                Log.Error(ex, "Clipboard failed");
-                return false;
+                if (attempt == RetryDelaysMs.Length)
+                {
+                    Log.Warning(ex, "Clipboard unavailable after retries");
+                    return PlatformStatus.SystemError;
+                }
             }
+            await Task.Delay(RetryDelaysMs[attempt], token);
         }
-        return false;
     }
-
-    private static Task<bool> SetClipboardWin32(string text)
-    {
-        var tcs = new TaskCompletionSource<bool>();
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                if (!OpenClipboard(IntPtr.Zero))
-                {
-                    tcs.TrySetResult(false);
-                    return;
-                }
-                try
-                {
-                    EmptyClipboard();
-                    var hGlobal = Marshal.StringToHGlobalUni(text);
-                    if (SetClipboardData(CF_UNICODETEXT, hGlobal) == IntPtr.Zero)
-                    {
-                        Marshal.FreeHGlobal(hGlobal);
-                        tcs.TrySetResult(false);
-                        return;
-                    }
-                    tcs.TrySetResult(true);
-                }
-                finally
-                {
-                    CloseClipboard();
-                }
-            }
-            catch (Exception ex)
-            {
-                tcs.TrySetException(ex);
-            }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        return tcs.Task;
-    }
-
-    private const uint CF_UNICODETEXT = 13;
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool OpenClipboard(IntPtr hWndNewOwner);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool CloseClipboard();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool EmptyClipboard();
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
 }

@@ -12,7 +12,7 @@ struct TextRecognizer {
 
     int Initialize(const std::string& model_path, const std::string& dict_path, int cpu_threads,
                    std::string* out_error);
-    int Recognize(const std::uint8_t* bgr_pixels, int width, int height,
+    int Recognize(const std::uint8_t* bgra, int width, int height, int stride,
                   std::vector<std::string>* out_texts,
                   std::vector<float>* out_confidences,
                   std::string* out_error);
@@ -23,10 +23,4 @@ private:
     bool initialized_ = false;
 
     std::vector<std::string> char_dict_;
-    int rec_image_height_ = 48;
-
-    // Find the max width for the rec model
-    static constexpr int kTargetWidth = 320;
-
-    std::string CTCDecode(const float* probs, int seq_len, int num_classes);
 };

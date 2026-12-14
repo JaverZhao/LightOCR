@@ -1,5 +1,6 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
+using LightOCR.App.Interop;
 using LightOCR.App.Models;
 using LightOCR.App.Services;
 using Serilog;
@@ -11,12 +12,18 @@ namespace LightOCR.App.ViewModels;
 public partial class MainViewModel : ObservableObject
 {
     private readonly ImageInputService _imageInput;
-    private readonly OcrCoordinator _ocrCoordinator;
+    public OcrCoordinator Engine { get; }
+    private readonly Func<Settings> _getSettings;
+    private readonly Action<string>? _notify;
     private readonly ClipboardService _clipboard;
     private readonly SettingsService _settingsService;
     private readonly Func<Task>? _screenshotAction;
     private readonly Action? _settingsAction;
     private readonly Action? _showMainWindowAction;
+
+    // Commands are dispatched on the UI thread. Keep only the newest waiting input.
+    private readonly SemaphoreSlim _inputGate = new(1);
+    private CancellationTokenSource? _latest;
 
     [ObservableProperty]
     private bool _isBusy;
@@ -46,15 +53,19 @@ public partial class MainViewModel : ObservableObject
         Func<Task>? screenshotAction = null,
         SettingsService? settingsService = null,
         Action? settingsAction = null,
-        Action? showMainWindowAction = null)
+        Action? showMainWindowAction = null,
+        Func<Settings>? getSettings = null,
+        Action<string>? notify = null)
     {
         _imageInput = imageInput;
-        _ocrCoordinator = ocrCoordinator;
+        Engine = ocrCoordinator;
         _clipboard = clipboard;
         _screenshotAction = screenshotAction;
         _settingsService = settingsService ?? new SettingsService();
         _settingsAction = settingsAction;
         _showMainWindowAction = showMainWindowAction;
+        _getSettings = getSettings ?? _settingsService.Load<Settings>;
+        _notify = notify;
     }
 
     [RelayCommand]
@@ -72,15 +83,11 @@ public partial class MainViewModel : ObservableObject
         }
     }
 
-    [RelayCommand]
-    private async Task PasteImage()
+    [RelayCommand(AllowConcurrentExecutions = true)]
+    private Task PasteImage()
     {
-        if (Clipboard.ContainsImage())
-        {
-            var image = await _imageInput.FromClipboardAsync();
-            if (image != null)
-                await OcrImageAsync(image);
-        }
+        var sequence = Platform.Sequence();
+        return SubmitAsync(() => _imageInput.ReadClipboardAsync(sequence));
     }
 
     [RelayCommand]
@@ -120,32 +127,10 @@ public partial class MainViewModel : ObservableObject
         StatusText = "设置服务不可用";
     }
 
-    [ObservableProperty]
-    private string _modelState = "等待识别";
-
-    public void OnOcrReady()
-    {
-        ModelState = "模型就绪";
-    }
-
-    [RelayCommand]
-    private async Task ReloadModel()
-    {
-        ModelState = "重新加载中...";
-        var modelDir = Path.Combine(AppContext.BaseDirectory, "models", "onnx_medium");
-        if (!Directory.Exists(modelDir))
-            modelDir = Path.GetFullPath(Path.Combine(
-                AppContext.BaseDirectory, @"..\..\..\..\..\..\models\onnx_medium"));
-        var settings = _settingsService.Load<Settings>();
-        await _ocrCoordinator.InitializeAsync(modelDir, settings.Ocr);
-        ModelState = "模型已就绪";
-        StatusText = "模型已重新加载";
-    }
-
     [RelayCommand]
     private void OpenDiagnostics()
     {
-        var dw = new Views.DiagnosticsWindow();
+        var dw = new Views.DiagnosticsWindow(Engine, _settingsService);
         dw.Show();
     }
 
@@ -153,62 +138,112 @@ public partial class MainViewModel : ObservableObject
     private async Task ReRecognize()
     {
         if (CurrentImage != null)
-            await OcrImageAsync(CurrentImage);
+            await RecognizeCapturedImageAsync(CurrentImage);
     }
 
-    public async Task LoadAndOcrAsync(string filePath)
+    public Task LoadAndOcrAsync(string filePath)
     {
-        var image = await _imageInput.FromFileAsync(filePath);
-        if (image != null)
-            await OcrImageAsync(image);
+        var sequence = Platform.Sequence();
+        return SubmitAsync(async () => (await _imageInput.FromFileAsync(filePath), sequence, "图片读取失败"));
     }
 
-    public Task RecognizeCapturedImageAsync(NormalizedImage image) => OcrImageAsync(image);
-
-    private async Task OcrImageAsync(NormalizedImage image)
+    public void EnsurePreview()
     {
-        if (IsBusy) return;
+        if (ImagePreview == null && CurrentImage != null)
+            ImagePreview = CurrentImage.Preview ?? CaptureService.CreatePreview(Platform.Preview(CurrentImage));
+    }
 
+    public Task RecognizeCapturedImageAsync(NormalizedImage image)
+    {
+        var sequence = Platform.Sequence();
+        return SubmitAsync(() => Task.FromResult<(NormalizedImage?, uint, string?)>((image, sequence, null)));
+    }
+
+    private void Report(string message)
+    {
+        StatusText = message;
+        _notify?.Invoke(message);
+    }
+
+    private async Task SubmitAsync(Func<Task<(NormalizedImage? Image, uint Sequence, string? Error)>> read)
+    {
+        using var request = new CancellationTokenSource();
+        var previous = _latest;
+        _latest = request;
+        previous?.Cancel();
         IsBusy = true;
-        StatusText = "识别中...";
-
+        StatusText = previous == null ? "正在读取图片…" : "正在等待识别最新图片…";
+        var entered = false;
         try
         {
+            await _inputGate.WaitAsync(request.Token);
+            entered = true;
+            var (image, sequence, error) = await read();
+            if (request.IsCancellationRequested) return;
+            if (image == null)
+            {
+                Report(error ?? "图片读取失败");
+                return;
+            }
+            StatusText = "识别中…";
+            HasResult = false;
+            OcrResultText = OcrElapsed = string.Empty;
             CurrentImage = image;
             ImagePreview = image.Preview;
-
-            var result = await _ocrCoordinator.RecognizeAsync(image);
-            if (result != null)
+            var result = await Engine.RecognizeAsync(image);
+            if (request.IsCancellationRequested) return;
+            if (result == null)
             {
-                OcrResultText = result.FullText;
-                OcrElapsed = $"{result.Elapsed.TotalMilliseconds:F0} ms";
-                HasResult = true;
-                StatusText = $"识别完成 — {result.Lines.Count} 行, {result.FullText.Length} 字符";
-
-                var settings = _settingsService.Load<Settings>();
-                if (settings.Ocr.AutoCopy && result.FullText.Length > 0)
-                {
-                    var copied = await _clipboard.CopyTextAsync(result.FullText);
-                    if (copied)
-                        StatusText += "，已复制";
-                }
-
-                if (settings.Ocr.ShowMainWindowAfterRecognition)
-                    _showMainWindowAction?.Invoke();
+                Report("识别失败，请检查模型和诊断信息");
+                return;
             }
-            else
+
+            OcrResultText = result.FullText;
+            OcrElapsed = $"{result.Elapsed.TotalMilliseconds:F0} ms";
+            HasResult = true;
+            StatusText = $"识别完成 — {result.Lines.Count} 行，{result.FullText.Length} 字符";
+            var settings = _getSettings();
+            if (result.FullText.Length == 0)
+                Report("未识别到文字");
+            else if (settings.Ocr.AutoCopy)
             {
-                StatusText = "识别失败";
+                var copied = await _clipboard.AutoCopyAsync(result.FullText, sequence, request.Token);
+                if (request.IsCancellationRequested) return;
+                if (copied == PlatformStatus.Ok) StatusText += "，已复制";
+                else if (copied == PlatformStatus.Changed) Report("剪贴板已更新，识别结果保留在主窗口");
+                else Report("复制失败，可在主窗口重新复制");
+            }
+            else if (!settings.Ocr.ShowMainWindowAfterRecognition)
+                Report("识别完成，可在主窗口查看结果");
+
+            if (settings.Ocr.ShowMainWindowAfterRecognition)
+                _showMainWindowAction?.Invoke();
+
+            if (settings.Application.SaveHistory && result.FullText.Length > 0)
+            {
+                try { await _settingsService.SaveHistoryAsync(result.FullText); }
+                catch (Exception ex)
+                {
+                    Log.Warning(ex, "Failed to save OCR history");
+                    if (!request.IsCancellationRequested) Report("识别完成，历史保存失败");
+                }
             }
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex)
         {
+            if (request.IsCancellationRequested) return;
             Log.Error(ex, "OCR failed");
-            StatusText = $"错误: {ex.Message}";
+            Report("识别失败，请检查模型和诊断信息");
         }
         finally
         {
-            IsBusy = false;
+            if (_latest == request)
+            {
+                _latest = null;
+                IsBusy = false;
+            }
+            if (entered) _inputGate.Release();
         }
     }
 }

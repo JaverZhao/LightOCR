@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -7,4 +7,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <None Include="..\..\src\LightOCR.Native\build\$(Configuration)\LightOCR.Native.dll"
+          Link="LightOCR.Native.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\runtime\onnxruntime\onnxruntime-win-x64-1.21.0\lib\onnxruntime.dll"
+          Link="onnxruntime.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

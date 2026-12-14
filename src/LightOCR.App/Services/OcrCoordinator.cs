@@ -3,173 +3,180 @@ using LightOCR.App.Models;
 using Serilog;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
+using CommunityToolkit.Mvvm.ComponentModel;
 using System.Text.Json;
 using System.Threading.Channels;
 
 namespace LightOCR.App.Services;
 
-public sealed class OcrCoordinator : IDisposable
+// Creation, configuration, inference and disposal all run on the single reader.
+// A first screenshot can therefore queue behind preload without blocking the UI.
+public sealed class OcrCoordinator : ObservableObject, IDisposable
 {
-    private readonly Channel<OcrRequest> _channel;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly SemaphoreSlim _engineGate = new(1, 1);
-    private readonly SemaphoreSlim _initializeGate = new(1, 1);
+    private readonly Channel<Action> _jobs = Channel.CreateBounded<Action>(
+        new BoundedChannelOptions(1) { SingleReader = true });
     private readonly Task _worker;
+    private readonly TimeSpan _idleTimeout;
     private OcrEngine? _engine;
-    private volatile bool _initialized;
-    private bool _disposed;
+    private OcrConfig _options = new();
+    private string? _modelDir;
+    private string _state = "按需加载";
+    public string State { get => _state; private set => SetProperty(ref _state, value); }
+    internal int LoadCount { get; private set; }
 
-    public OcrCoordinator()
+    public OcrCoordinator() : this(TimeSpan.FromMinutes(10)) { }
+
+    internal OcrCoordinator(TimeSpan idleTimeout)
     {
-        _channel = Channel.CreateBounded<OcrRequest>(new BoundedChannelOptions(1)
-        {
-            SingleWriter = false,
-            SingleReader = true,
-            FullMode = BoundedChannelFullMode.Wait
-        });
-        _worker = Task.Run(() => ProcessQueueAsync(_cts.Token));
+        _idleTimeout = idleTimeout;
+        _worker = Task.Run(ProcessQueueAsync);
     }
 
-    public async Task InitializeAsync(string modelDir, OcrConfig? settings = null)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _initializeGate.WaitAsync(_cts.Token).ConfigureAwait(false);
-        try
-        {
+    public Task InitializeAsync(string modelDir, OcrConfig? settings = null) =>
+        ConfigureAsync(modelDir, settings ?? new OcrConfig(), load: true);
 
-            // Detect model file naming: subdirectory or flat
-            string detOnnx, recOnnx;
-            if (File.Exists(Path.Combine(modelDir, "det", "inference.onnx")))
+    public Task ConfigureAsync(string modelDir, OcrConfig settings, bool load)
+    {
+        var next = settings with
+        {
+            CpuThreads = Math.Clamp(settings.CpuThreads, 1, 16),
+            ConfidenceThreshold = Math.Clamp(settings.ConfidenceThreshold, 0, 1)
+        };
+        return Enqueue(() =>
+        {
+            bool replace = _modelDir != modelDir || _options.CpuThreads != next.CpuThreads;
+            if (_engine == null || !replace)
             {
-                detOnnx = "det/inference.onnx";
-                recOnnx = "rec/inference.onnx";
+                if (_engine != null && next.ConfidenceThreshold != _options.ConfidenceThreshold &&
+                    NativeOcrMethods.lightocr_set_confidence_threshold(
+                        _engine.Handle, next.ConfidenceThreshold) != 0)
+                    throw new InvalidOperationException("无法更新识别阈值");
+                _modelDir = modelDir;
+                _options = next;
+                if (load) EnsureLoaded();
             }
             else
             {
-                detOnnx = "det_inference.onnx";
-                recOnnx = "rec_inference.onnx";
+                // Only commit a new configuration after its sessions are usable.
+                LoadEngine(modelDir, next);
+                _modelDir = modelDir;
+                _options = next;
             }
+            return true;
+        });
+    }
 
+    private void EnsureLoaded()
+    {
+        if (_engine == null)
+            LoadEngine(_modelDir ?? throw new InvalidOperationException("未配置模型目录"), _options);
+    }
+
+    public Task WarmUpAsync() => Enqueue(() => { EnsureLoaded(); return true; });
+
+    private void LoadEngine(string modelDir, OcrConfig settings)
+    {
+        State = "模型加载中";
+        try
+        {
+            bool nested = File.Exists(Path.Combine(modelDir, "det", "inference.onnx"));
             var config = new
             {
-                modelDir,
-                detModelOnnx = detOnnx,
-                recModelOnnx = recOnnx,
+                modelDir = modelDir.Replace('\\', '/'),
+                detModelOnnx = nested ? "det/inference.onnx" : "det_inference.onnx",
+                recModelOnnx = nested ? "rec/inference.onnx" : "rec_inference.onnx",
                 dictPath = "ppocrv6_dict.txt",
-                cpuThreads = Math.Clamp(settings?.CpuThreads ?? 4, 1, 16),
-                confidenceThreshold = Math.Clamp(
-                    settings?.ConfidenceThreshold ?? 0.55f, 0.0f, 1.0f),
+                cpuThreads = settings.CpuThreads,
+                confidenceThreshold = settings.ConfidenceThreshold,
                 detLimitSideLen = 960,
                 detThreshold = 0.2f,
                 detBoxThreshold = 0.45f,
                 detUnclipRatio = 1.4f,
                 detMaxCandidates = 3000
             };
-
-            var json = JsonSerializer.Serialize(config);
+            var json = JsonSerializer.Serialize(config, new JsonSerializerOptions
+            {
+                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
             var replacement = new OcrEngine();
-            try
-            {
-                await Task.Run(() => replacement.Create(json), _cts.Token).ConfigureAwait(false);
-                await _engineGate.WaitAsync(_cts.Token).ConfigureAwait(false);
-                try
-                {
-                    var previous = _engine;
-                    _engine = replacement;
-                    replacement = null!;
-                    _initialized = true;
-                    previous?.Dispose();
-                }
-                finally
-                {
-                    _engineGate.Release();
-                }
-            }
-            finally
-            {
-                replacement?.Dispose();
-            }
+            try { replacement.Create(json); }
+            catch { replacement.Dispose(); throw; }
+            _engine?.Dispose();
+            _engine = replacement;
+            LoadCount++;
+            State = "模型就绪";
         }
-        finally
+        catch
         {
-            _initializeGate.Release();
+            State = _engine == null ? "模型加载失败" : "重载失败，使用原模型";
+            throw;
         }
     }
 
-    public async Task<OcrDocumentResult?> RecognizeAsync(NormalizedImage image)
+    public Task<OcrDocumentResult?> RecognizeAsync(NormalizedImage image) => Enqueue(() =>
     {
-        if (!_initialized)
-        {
-            Log.Warning("OCR engine not initialized");
-            return null;
-        }
-
-        var tcs = new TaskCompletionSource<OcrDocumentResult?>(
-            TaskCreationOptions.RunContinuationsAsynchronously);
+        EnsureLoaded();
+        var sw = Stopwatch.StartNew();
+        State = "识别中";
         try
         {
-            await _channel.Writer.WriteAsync(new OcrRequest(image, tcs), _cts.Token);
-            return await tcs.Task;
+            var result = RunOcr(image);
+            return result is null ? null : result with { Elapsed = sw.Elapsed };
         }
-        catch (OperationCanceledException)
+        finally { State = "模型就绪"; }
+    });
+
+    private async Task<T> Enqueue<T>(Func<T> work)
+    {
+        var completion = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await _jobs.Writer.WriteAsync(() =>
         {
-            return null;
-        }
-        catch (ChannelClosedException)
-        {
-            return null;
-        }
+            try { completion.SetResult(work()); }
+            catch (Exception ex) { completion.SetException(ex); }
+        }).ConfigureAwait(false);
+        return await completion.Task.ConfigureAwait(false);
     }
 
-    private async Task ProcessQueueAsync(CancellationToken ct)
+    private async Task ProcessQueueAsync()
     {
         try
         {
-            await foreach (var request in _channel.Reader.ReadAllAsync(ct).ConfigureAwait(false))
+            while (true)
             {
+                using var timeout = _engine != null && _options.UnloadWhenIdle
+                    ? new CancellationTokenSource(_idleTimeout) : null;
                 try
                 {
-                    var sw = Stopwatch.StartNew();
-                    await _engineGate.WaitAsync(ct).ConfigureAwait(false);
-                    OcrDocumentResult? result;
-                    try
-                    {
-                        result = RunOcr(request.Image);
-                    }
-                    finally
-                    {
-                        _engineGate.Release();
-                    }
-                    sw.Stop();
-
-                    request.Completion.TrySetResult(
-                        result is null ? null : result with { Elapsed = sw.Elapsed });
+                    if (!await _jobs.Reader.WaitToReadAsync(timeout?.Token ?? default).ConfigureAwait(false))
+                        break;
                 }
-                catch (OperationCanceledException)
+                catch (OperationCanceledException) when (timeout?.IsCancellationRequested == true)
                 {
-                    request.Completion.TrySetResult(null);
+                    if (!_jobs.Reader.TryPeek(out _))
+                    {
+                        _engine?.Dispose();
+                        _engine = null;
+                        State = "空闲已释放";
+                    }
+                    continue;
                 }
-                catch (Exception ex)
+                if (_jobs.Reader.TryRead(out var run))
                 {
-                    Log.Error(ex, "OCR processing failed");
-                    request.Completion.TrySetResult(null);
+                    run();
+                    // The async worker can stay suspended for minutes. Drop the image closure now.
+                    run = null;
                 }
             }
         }
-        catch (OperationCanceledException)
-        {
-            // Normal shutdown.
-        }
-        finally
-        {
-            while (_channel.Reader.TryRead(out var pending))
-                pending.Completion.TrySetResult(null);
-        }
+        finally { _engine?.Dispose(); }
     }
 
     private unsafe OcrDocumentResult? RunOcr(NormalizedImage image)
     {
+        if (image.Width <= 0 || image.Height <= 0 || image.Stride < (long)image.Width * 4 ||
+            image.BgraBytes.LongLength < (long)image.Stride * image.Height)
+            throw new ArgumentException("图片像素缓冲区不完整", nameof(image));
+
         fixed (byte* ptr = image.BgraBytes)
         {
             var resultBuf = default(NativeBuffer);
@@ -243,23 +250,7 @@ public sealed class OcrCoordinator : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _initialized = false;
-        _channel.Writer.TryComplete();
-        _cts.Cancel();
-        _initializeGate.Wait();
-        try { _worker.GetAwaiter().GetResult(); }
-        catch (OperationCanceledException) { }
-        _engine?.Dispose();
-        _engine = null;
-        _engineGate.Dispose();
-        _initializeGate.Release();
-        _initializeGate.Dispose();
-        _cts.Dispose();
+        _jobs.Writer.TryComplete();
+        _worker.GetAwaiter().GetResult();
     }
-
-    private sealed record OcrRequest(
-        NormalizedImage Image,
-        TaskCompletionSource<OcrDocumentResult?> Completion);
 }

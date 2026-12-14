@@ -1,24 +1,18 @@
 using System.Windows;
-using System.Windows.Media;
+using System.Windows.Threading;
 
 namespace LightOCR.App.Views;
 
 public partial class ToastWindow : Window
 {
-    private readonly System.Timers.Timer _timer;
+    private readonly DispatcherTimer _timer;
 
     public ToastWindow()
     {
         InitializeComponent();
-        _timer = new System.Timers.Timer(2500);
-        _timer.Elapsed += (_, _) =>
-        {
-            _timer.Stop();
-            Dispatcher.Invoke(() =>
-            {
-                Close();
-            });
-        };
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
+        _timer.Tick += (_, _) => Close();
+        Closed += (_, _) => _timer.Stop();
         MouseDown += (_, _) => Close();
     }
 
@@ -26,9 +20,10 @@ public partial class ToastWindow : Window
     {
         ToastText.Text = text;
 
-        Left = SystemParameters.WorkArea.Right - ActualWidth - 20;
+        Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        Left = SystemParameters.WorkArea.Right - DesiredSize.Width - 20;
         Top = align == VerticalAlignment.Bottom
-            ? SystemParameters.WorkArea.Bottom - ActualHeight - 20
+            ? SystemParameters.WorkArea.Bottom - DesiredSize.Height - 20
             : SystemParameters.WorkArea.Top + 20;
 
         Show();

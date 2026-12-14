@@ -4,7 +4,7 @@
         Title="LightOCR" Height="720" Width="1100"
         MinHeight="580" MinWidth="840"
         WindowStartupLocation="CenterScreen"
-        AllowDrop="True" Drop="OnDrop" DragOver="OnDragOver">
+        PreviewKeyDown="OnPreviewKeyDown" AllowDrop="True" PreviewDrop="OnDrop" PreviewDragOver="OnDragOver">
     <Grid Margin="24,20,24,16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -28,7 +28,7 @@
                 <StackPanel Orientation="Horizontal">
                     <Ellipse Width="7" Height="7" Fill="{StaticResource AccentBrush}"
                              Margin="0,0,7,0" VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding ModelState}" FontSize="12" FontWeight="SemiBold"
+                    <TextBlock Text="{Binding Engine.State}" FontSize="12" FontWeight="SemiBold"
                                Foreground="{StaticResource AccentBrush}" />
                 </StackPanel>
             </Border>
@@ -49,7 +49,7 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
             <Button Grid.Column="0" Content="打开图片" Command="{Binding OpenImageCommand}" Margin="0,0,8,0" />
-            <Button Grid.Column="1" Content="粘贴图片" Command="{Binding PasteImageCommand}" Margin="0,0,8,0" />
+            <Button Grid.Column="1" Content="粘贴图片" ToolTip="粘贴并识别图片 (Ctrl+V)" Command="{Binding PasteImageCommand}" Margin="0,0,8,0" />
             <Button Grid.Column="2" Content="截图识别" Command="{Binding ScreenshotCommand}"
                     Style="{StaticResource PrimaryButton}" />
             <Border Grid.Column="4" Background="{StaticResource HairlineBrush}" Margin="0,7" />
@@ -83,6 +83,13 @@
                                    TextTrimming="CharacterEllipsis" MaxWidth="230" />
                     </Grid>
                     <Border Grid.Row="1" Margin="12,0,12,12" Background="#E9EDEA" CornerRadius="8">
+                        <Border.ContextMenu>
+                            <ContextMenu DataContext="{Binding PlacementTarget.DataContext, RelativeSource={RelativeSource Self}}">
+                                <MenuItem Header="粘贴图片并识别" InputGestureText="Ctrl+V" Command="{Binding PasteImageCommand}" />
+                                <MenuItem Header="打开图片" Command="{Binding OpenImageCommand}" />
+                                <MenuItem Header="重新识别" Command="{Binding ReRecognizeCommand}" />
+                            </ContextMenu>
+                        </Border.ContextMenu>
                         <Grid>
                             <Image Source="{Binding ImagePreview}" Stretch="Uniform"
                                    Margin="12" HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
@@ -113,7 +120,7 @@
                                     <TextBlock Text="＋" FontSize="24" Foreground="{StaticResource AccentBrush}"
                                                HorizontalAlignment="Center" VerticalAlignment="Center" />
                                 </Border>
-                                <TextBlock Text="打开、粘贴或拖入一张图片" FontSize="15" FontWeight="SemiBold"
+                                <TextBlock Text="按 Ctrl+V 粘贴截图，或拖入图片" FontSize="15" FontWeight="SemiBold"
                                            HorizontalAlignment="Center" />
                                 <TextBlock Text="也可以点击“截图识别”框选屏幕内容" Margin="0,7,0,0"
                                            FontSize="12" Foreground="{StaticResource TextSecondaryBrush}"
@@ -142,7 +149,7 @@
                                    Foreground="{StaticResource TextSecondaryBrush}" />
                     </Grid>
                     <Grid Grid.Row="1" Margin="12,0,12,8">
-                        <TextBox Text="{Binding OcrResultText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        <TextBox x:Name="ResultEditor" Text="{Binding OcrResultText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                  AcceptsReturn="True" TextWrapping="Wrap"
                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                  Padding="7,5" FontSize="15"

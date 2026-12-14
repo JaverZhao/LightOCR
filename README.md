@@ -14,25 +14,48 @@
 
 从 [Releases](../../releases) 下载最新便携版，解压后运行 `LightOCR.exe` 即可。
 
+## 2.0.0 使用说明
+
+- 在其他截图软件中复制图片后，切到 LightOCR 按 **Ctrl+V** 即可识别。结果框有焦点时，普通文字仍可直接粘贴编辑。也可点击“粘贴图片”、右击图片预览区域或使用托盘菜单“识别剪贴板图片”。
+- 希望留在其他软件内操作时，可在设置中启用剪贴板识别全局快捷键，建议组合为 **Alt+Shift+V**，默认关闭。全局快捷键不能设置为 Ctrl+V。
+- 支持剪贴板 PNG、JPEG、DIB、DIBV5、位图以及从资源管理器复制的图片文件。连续提交时只显示最新任务的结果。如果识别过程中又复制了其他内容，自动复制会跳过，文字仍可在主窗口找到。
+- 运行新版前请先在托盘中退出旧版。使用便携版时，可以在退出程序后将 1.0.1 文件夹中的 `data` 复制到 2.0.0 文件夹内以沿用设置和历史。
+
+- 关闭主窗口后仍可用快捷键截图。从托盘菜单选择“退出”可完全关闭程序。
+- 默认在后台加载 medium 模型。空闲 10 分钟后释放模型，下次按下截图快捷键时开始重新加载。需要频繁截图时，可在设置中关闭空闲释放。
+- 新配置在逻辑处理器数达到 12 时默认使用 8 个推理线程，否则最多使用 4 个。已有配置沿用保存的线程数。
+- 便携版根据程序旁的 `portable.flag` 使用 `data` 目录，安装版使用 `%LOCALAPPDATA%\LightOCR`。1.0.0 便携版的设置保存在后者，需要沿用时可在退出程序后把 `settings.json` 复制到便携版的 `data` 目录。
+- 识别历史默认关闭。开启后在上述目录的 `history.json` 中以明文保存最近 50 条识别文本，不保存图片。关闭只停止新增，可在退出程序后自行删除已有历史。
+
 ## 开发
 
-```powershell
-# 构建
-.\eng\build-app.ps1
+主窗口和截图选区交互使用 WPF。Rust 动态库 `LightOCR.Platform.dll` 负责 Win32 剪贴板读写、WIC 解码、缩略图、桌面抓图、DPI 查询和快捷键注册。识别沿用 C++ 引擎的原始分辨率输入，仅在界面预览时缩小图片。
 
-# 打包
+准备 .NET 8 SDK、Rust stable（`x86_64-pc-windows-msvc`，Cargo 加入 PATH）、MSVC 2022、CMake、ONNX Runtime 1.21.0 x64，以及 `models/onnx_medium` 下的两个模型和字典。
+
+```powershell
+cmake -S src/LightOCR.Native -B src/LightOCR.Native/build -A x64 -DONNXRUNTIME_DIR="$PWD/runtime/onnxruntime/onnxruntime-win-x64-1.21.0"
+cmake --build src/LightOCR.Native/build --config Release
+cargo test --manifest-path src/LightOCR.Platform/Cargo.toml --locked
+dotnet build LightOCR.sln -c Release
+dotnet run --project tests/LightOCR.App.Tests -c Release --no-build
+dotnet run --project tests/LightOCR.IntegrationTests -c Release --no-build
 .\eng\package.ps1
+ISCC.exe installer/LightOCR.iss
 ```
 
-### 依赖
+构建应用时 MSBuild 会自动运行 Cargo 并复制 Rust DLL。生成安装程序需 Inno Setup 6。以下两项集成检查需分别运行。
 
-- .NET 8 SDK
-- ONNX Runtime (自动通过 runtime/ 配置)
-- OpenCV (自动通过 runtime/ 配置)
+- 在应用回归命令末尾追加 `-- --desktop-smoke`，在交互桌面临时注册并释放 Ctrl+Alt+Shift+F22，并用纯色窗口验证抓屏。
+- 追加 `-- --clipboard-smoke`，在独立的 Windows 窗口站验证剪贴板格式、主窗口 Ctrl+V、中文 OCR、连续提交以及自动复制保护。若无法创建隔离窗口站，测试会退出，避免更改当前用户的剪贴板。
 
-## 技术栈
+## 比对识别结果
 
-- PP-OCRv6_medium_det + PP-OCRv6_medium_rec
-- ONNX Runtime CPU 推理
-- .NET 8 / WPF
-- CommunityToolkit.Mvvm
+本地需要 Python、Pillow 和两张样图 `tests/ChineseTests/ChineseTests.png`、`tests/TestAssets/test_ocr.png`。使用相同的 medium 模型分别加载旧版和新版 DLL，比对文字、顺序、置信度、坐标及图像尺寸，排除计时字段。
+
+```powershell
+$baseline = Join-Path $env:TEMP "lightocr-medium-baseline.json"
+python eng/compare_medium.py publish/LightOCR-1.0.0-win-x64/LightOCR.Native.dll --record $baseline
+python eng/compare_medium.py src/LightOCR.Native/build/Release/LightOCR.Native.dll --threads 4 --verify $baseline
+python eng/compare_medium.py src/LightOCR.Native/build/Release/LightOCR.Native.dll --threads 8 --verify $baseline
+```

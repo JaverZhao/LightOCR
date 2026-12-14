@@ -10,21 +10,25 @@ namespace LightOCR.App.Views;
 public partial class SettingsWindow : Window
 {
     private readonly SettingsViewModel _vm;
+    private bool _editingPasteHotkey;
 
     public SettingsWindow(
         SettingsService settingsService,
         HotkeyService hotkey,
+        HotkeyService pasteHotkey,
         Func<LightOCR.App.Models.Settings, Task>? settingsApplied = null)
     {
         InitializeComponent();
-        _vm = new SettingsViewModel(settingsService, hotkey, settingsApplied);
+        _vm = new SettingsViewModel(settingsService, hotkey, pasteHotkey, settingsApplied);
         DataContext = _vm;
     }
 
     private void HotkeyBox_OnPreviewMouseDown(object sender, WpfMouseButtonEventArgs e)
     {
+        _editingPasteHotkey = sender == PasteHotkeyBox;
         _vm.StartHotkeyCapture();
-        this.PreviewKeyDown += OnHotkeyPreviewKeyDown;
+        PreviewKeyDown -= OnHotkeyPreviewKeyDown;
+        PreviewKeyDown += OnHotkeyPreviewKeyDown;
         e.Handled = true;
     }
 
@@ -47,7 +51,7 @@ public partial class SettingsWindow : Window
 
         if (modifiers.Count > 0)
         {
-            _vm.SetHotkey(modifiers.ToArray(), key.ToString());
+            _vm.SetHotkey(modifiers.ToArray(), key.ToString(), _editingPasteHotkey);
             PreviewKeyDown -= OnHotkeyPreviewKeyDown;
         }
     }

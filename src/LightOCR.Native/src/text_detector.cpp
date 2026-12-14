@@ -1,3 +1,4 @@
+#include "image_preprocessor.h"
 #include "text_detector.h"
 #include <algorithm>
 #include <cmath>
@@ -15,6 +16,9 @@ int TextDetector::Initialize(const std::string& model_path, int cpu_threads,
         unclip_ratio_ = std::max(0.0f, unclip_ratio);
         max_candidates_ = std::max(1, max_candidates);
         Ort::SessionOptions opts;
+        opts.DisableCpuMemArena();
+        // Detection and recognition alternate. Do not spin one pool while the other runs.
+        opts.AddConfigEntry("session.intra_op.allow_spinning", "0");
         opts.SetIntraOpNumThreads(std::clamp(cpu_threads, 1, 64));
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         // Convert UTF-8 path to wide string for Windows (ORTCHAR_T = wchar_t)
@@ -30,7 +34,7 @@ int TextDetector::Initialize(const std::string& model_path, int cpu_threads,
     }
 }
 
-std::vector<uint8_t> TextDetector::Preprocess(const uint8_t* bgr, int w, int h,
+std::vector<uint8_t> TextDetector::Preprocess(const uint8_t* bgra, int w, int h, int stride,
                                                int* out_w, int* out_h,
                                                float* out_scale_x, float* out_scale_y) {
     int new_w = w, new_h = h;
@@ -56,34 +60,10 @@ std::vector<uint8_t> TextDetector::Preprocess(const uint8_t* bgr, int w, int h,
     *out_scale_x = static_cast<float>(w) / new_w;
     *out_scale_y = static_cast<float>(h) / new_h;
 
-    std::vector<uint8_t> resized(new_w * new_h * 3);
-    for (int y = 0; y < new_h; ++y) {
-        const float src_y = (y + 0.5f) * h / new_h - 0.5f;
-        const int y0 = std::clamp(static_cast<int>(std::floor(src_y)), 0, h - 1);
-        const int y1 = std::min(y0 + 1, h - 1);
-        const float fy = std::clamp(src_y - std::floor(src_y), 0.0f, 1.0f);
-        for (int x = 0; x < new_w; ++x) {
-            const float src_x = (x + 0.5f) * w / new_w - 0.5f;
-            const int x0 = std::clamp(static_cast<int>(std::floor(src_x)), 0, w - 1);
-            const int x1 = std::min(x0 + 1, w - 1);
-            const float fx = std::clamp(src_x - std::floor(src_x), 0.0f, 1.0f);
-            int dst_idx = (y * new_w + x) * 3;
-            for (int c = 0; c < 3; ++c) {
-                const float top =
-                    bgr[(y0 * w + x0) * 3 + c] * (1.0f - fx) +
-                    bgr[(y0 * w + x1) * 3 + c] * fx;
-                const float bottom =
-                    bgr[(y1 * w + x0) * 3 + c] * (1.0f - fx) +
-                    bgr[(y1 * w + x1) * 3 + c] * fx;
-                resized[dst_idx + c] = static_cast<uint8_t>(
-                    std::clamp(top * (1.0f - fy) + bottom * fy, 0.0f, 255.0f));
-            }
-        }
-    }
-    return resized;
+    return ImagePreprocessor::ResizeBgraToBgr(bgra, stride, w, h, new_w, new_h);
 }
 
-int TextDetector::Detect(const uint8_t* bgr_pixels, int width, int height,
+int TextDetector::Detect(const uint8_t* bgra, int width, int height, int stride,
                          std::vector<std::vector<std::pair<int, int>>>* out_boxes,
                          std::string* out_error) {
     if (!initialized_) {
@@ -94,7 +74,7 @@ int TextDetector::Detect(const uint8_t* bgr_pixels, int width, int height,
     int resized_w, resized_h;
     float scale_x, scale_y;
     auto resized = Preprocess(
-        bgr_pixels, width, height, &resized_w, &resized_h, &scale_x, &scale_y);
+        bgra, width, height, stride, &resized_w, &resized_h, &scale_x, &scale_y);
 
     std::vector<int64_t> input_shape = {1, 3, resized_h, resized_w};
     std::vector<float> input_tensor(3 * resized_h * resized_w);
@@ -190,13 +170,8 @@ std::vector<std::vector<std::pair<int, int>>> TextDetector::Postprocess(
             float avg_prob = score_count == 0 ? 0.0f : sum_prob / score_count;
             if (avg_prob < box_thresh_) continue;
 
-            int bbx0 = map_w, bbx1 = 0, bby0 = map_h, bby1 = 0;
-            for (int ly = min_y; ly <= max_y; ++ly)
-                for (int lx = min_x; lx <= max_x; ++lx)
-                    if (labels[ly * map_w + lx] == label_count) {
-                        bbx0 = std::min(bbx0, lx); bbx1 = std::max(bbx1, lx);
-                        bby0 = std::min(bby0, ly); bby1 = std::max(bby1, ly);
-                    }
+            // The flood fill already computed this component's bounds.
+            const int bbx0 = min_x, bbx1 = max_x, bby0 = min_y, bby1 = max_y;
 
             const float bw = static_cast<float>(bbx1 - bbx0 + 1);
             const float bh = static_cast<float>(bby1 - bby0 + 1);

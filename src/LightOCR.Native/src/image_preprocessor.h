@@ -1,10 +1,9 @@
 #pragma once
-
 #include <cstdint>
 #include <vector>
 
-struct ImagePreprocessor {
-    static std::vector<std::uint8_t> BgraToBgr(const std::uint8_t* bgra, int width, int height, int stride);
-    static std::vector<std::uint8_t> Crop(const std::uint8_t* bgr, int width, int height,
-                                           int x, int y, int crop_w, int crop_h);
-};
+namespace ImagePreprocessor {
+    // The input may be a view into a wider captured image, including row padding.
+    std::vector<uint8_t> ResizeBgraToBgr(const uint8_t* bgra, int stride,
+        int width, int height, int dst_w, int dst_h);
+}

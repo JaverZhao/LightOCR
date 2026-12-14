@@ -1,5 +1,4 @@
 #include "ocr_engine.h"
-#include "image_preprocessor.h"
 #include "box_sorter.h"
 #include "json_serializer.h"
 #include <algorithm>
@@ -45,8 +44,7 @@ int OcrEngine::Recognize(const uint8_t* bgra_pixels, int width, int height, int 
     }
 
     try {
-        auto bgr = ImagePreprocessor::BgraToBgr(bgra_pixels, width, height, stride);
-        *out_json = RunPipeline(bgr.data(), width, height);
+        *out_json = RunPipeline(bgra_pixels, width, height, stride);
         return 0;
     } catch (const std::exception& e) {
         last_error_ = std::string("Engine error: ") + e.what();
@@ -54,11 +52,11 @@ int OcrEngine::Recognize(const uint8_t* bgra_pixels, int width, int height, int 
     }
 }
 
-std::string OcrEngine::RunPipeline(const uint8_t* bgr, int w, int h) {
+std::string OcrEngine::RunPipeline(const uint8_t* bgra, int w, int h, int stride) {
     auto t_start = std::chrono::high_resolution_clock::now();
 
     std::vector<std::vector<std::pair<int, int>>> boxes;
-    int rc = detector_->Detect(bgr, w, h, &boxes, &last_error_);
+    int rc = detector_->Detect(bgra, w, h, stride, &boxes, &last_error_);
     if (rc != 0)
         throw std::runtime_error("Detection failed: " + last_error_);
     auto t_det = std::chrono::high_resolution_clock::now();
@@ -98,12 +96,12 @@ std::string OcrEngine::RunPipeline(const uint8_t* bgr, int w, int h) {
         int crop_h = max_y - min_y;
         if (crop_w < 3 || crop_h < 3) continue;
 
-        auto cropped = ImagePreprocessor::Crop(bgr, w, h, min_x, min_y, crop_w, crop_h);
+        const auto* cropped = bgra + static_cast<size_t>(min_y) * stride + min_x * 4;
 
         std::vector<std::string> texts;
         std::vector<float> confidences;
         rc = recognizer_->Recognize(
-            cropped.data(), crop_w, crop_h, &texts, &confidences, &last_error_);
+            cropped, crop_w, crop_h, stride, &texts, &confidences, &last_error_);
         if (rc != 0)
             throw std::runtime_error("Recognition failed: " + last_error_);
 
@@ -130,6 +128,7 @@ std::string OcrEngine::RunPipeline(const uint8_t* bgr, int w, int h) {
     result.timing.detection_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_det - t_start).count();
     result.timing.recognition_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_rec - t_sort).count();
 
+    result.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(t_rec - t_start).count();
     return SerializeResultToJson(result);
 }
 

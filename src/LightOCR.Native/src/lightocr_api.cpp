@@ -76,6 +76,13 @@ LIGHTOCR_API int lightocr_recognize_bgra(
     }
 }
 
+LIGHTOCR_API int lightocr_set_confidence_threshold(LightOcrHandle handle, float value)
+{
+    if (!handle || !(value >= 0 && value <= 1)) return 1001;
+    static_cast<OcrEngine*>(handle)->SetConfidenceThreshold(value);
+    return 0;
+}
+
 LIGHTOCR_API int lightocr_destroy(
     LightOcrHandle handle,
     LightOcrBuffer* out_error)

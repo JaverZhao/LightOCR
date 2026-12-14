@@ -1,4 +1,5 @@
-using LightOCR.App.Models;
+using LightOCR.App.Interop.Win32;
+using System.Windows.Interop;
 using LightOCR.App.Services;
 using System.Windows;
 using System.Windows.Controls;
@@ -14,7 +15,7 @@ public partial class CaptureOverlayWindow : Window
     private readonly bool _freezeScreen;
     private System.Windows.Point _startPoint;
     private bool _isDragging;
-    private System.Windows.Rect _currentRect;
+    private System.Drawing.Point _physicalStart;
     private readonly System.Drawing.Rectangle _screenBounds;
     private readonly System.Drawing.Rectangle _virtualBounds;
     private readonly double _scaleFactor;
@@ -44,7 +45,25 @@ public partial class CaptureOverlayWindow : Window
         MouseMove += OnMouseMove;
         MouseUp += OnMouseUp;
         KeyDown += OnKeyDown;
-        Loaded += (_, _) => { Activate(); Focus(); };
+        SourceInitialized += (_, _) =>
+        {
+            // WPF Left/Top are DIPs. The virtual desktop origin and extent are physical pixels.
+            User32.SetWindowPos(new WindowInteropHelper(this).Handle, IntPtr.Zero,
+                screenBounds.X, screenBounds.Y, screenBounds.Width, screenBounds.Height, 0x0014);
+        };
+        Loaded += (_, _) =>
+        {
+            DimmingRect.Width = ActualWidth;
+            DimmingRect.Height = ActualHeight;
+            Activate();
+            Focus();
+        };
+        Closed += (_, _) =>
+        {
+            FrozenImage.Source = null;
+            if (_session.State is CaptureState.Selecting or CaptureState.Selected)
+                _session.CancelCapture();
+        };
 
         if (freezeScreen)
             ShowFrozenBackground();
@@ -68,9 +87,9 @@ public partial class CaptureOverlayWindow : Window
         if (e.ChangedButton == MouseButton.Right)
         {
             _session.CancelCapture();
-            Close();
             return;
         }
+        if (e.ChangedButton != MouseButton.Left || !User32.GetCursorPos(out _physicalStart)) return;
         _startPoint = e.GetPosition(this);
         _isDragging = true;
         CaptureMouse();
@@ -86,7 +105,6 @@ public partial class CaptureOverlayWindow : Window
         double w = Math.Abs(current.X - _startPoint.X);
         double h = Math.Abs(current.Y - _startPoint.Y);
 
-        _currentRect = new Rect(x, y, w, h);
         SelectionRect.Visibility = Visibility.Visible;
         SelectionRect.Margin = new Thickness(x, y, 0, 0);
         SelectionRect.Width = w;
@@ -94,7 +112,7 @@ public partial class CaptureOverlayWindow : Window
 
         SizeText.Visibility = Visibility.Visible;
         SizeText.Margin = new Thickness(x, y - 22, 0, 0);
-        SizeText.Text = $"{w:F0} × {h:F0}";
+        SizeText.Text = $"{w * _scaleFactor:F0} × {h * _scaleFactor:F0}";
     }
 
     private async void OnMouseUp(object sender, MouseButtonEventArgs e)
@@ -103,24 +121,26 @@ public partial class CaptureOverlayWindow : Window
         _isDragging = false;
         ReleaseMouseCapture();
 
-        var physRect = new System.Drawing.Rectangle(
-            _screenBounds.X - _virtualBounds.X + (int)Math.Round(_currentRect.X * _scaleFactor),
-            _screenBounds.Y - _virtualBounds.Y + (int)Math.Round(_currentRect.Y * _scaleFactor),
-            (int)Math.Round(_currentRect.Width * _scaleFactor),
-            (int)Math.Round(_currentRect.Height * _scaleFactor));
-
-        _session.UpdateSelection(physRect);
-
-        if (!_freezeScreen)
+        if (!User32.GetCursorPos(out var end))
         {
-            // 非冻结模式：先隐藏当前遮罩，再抓取“框选完成这一刻”的屏幕，
-            // 避免把遮罩/选区本身截进结果里。
-            Visibility = Visibility.Hidden;
-            await Task.Delay(100);
+            _session.CancelCapture();
+            return;
         }
 
-        var region = await _session.CompleteSelectionAsync();
-        Close();
+        var rect = System.Drawing.Rectangle.FromLTRB(
+            Math.Min(_physicalStart.X, end.X), Math.Min(_physicalStart.Y, end.Y),
+            Math.Max(_physicalStart.X, end.X), Math.Max(_physicalStart.Y, end.Y));
+        rect.Intersect(_virtualBounds);
+        rect.Offset(-_virtualBounds.Left, -_virtualBounds.Top);
+        _session.UpdateSelection(rect);
+
+        if (!_freezeScreen && _session.State == CaptureState.Selected)
+        {
+            foreach (var overlay in App.Current.Windows.OfType<CaptureOverlayWindow>().ToArray())
+                overlay.Hide();
+            await CaptureService.WaitForDesktopAsync();
+        }
+        await _session.CompleteSelectionAsync();
     }
 
     private void OnKeyDown(object sender, WpfKeyEventArgs e)
@@ -128,7 +148,6 @@ public partial class CaptureOverlayWindow : Window
         if (e.Key == Key.Escape)
         {
             _session.CancelCapture();
-            Close();
         }
     }
 }

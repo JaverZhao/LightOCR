@@ -14,7 +14,7 @@ struct TextDetector {
                    int limit_side_len, float det_thresh, float box_thresh,
                    float unclip_ratio, int max_candidates,
                    std::string* out_error);
-    int Detect(const std::uint8_t* bgr_pixels, int width, int height,
+    int Detect(const std::uint8_t* bgra, int width, int height, int stride,
                std::vector<std::vector<std::pair<int, int>>>* out_boxes,
                std::string* out_error);
 
@@ -32,7 +32,7 @@ private:
     std::vector<float> mean_ = {0.485f, 0.456f, 0.406f};
     std::vector<float> std_ = {0.229f, 0.224f, 0.225f};
 
-    std::vector<uint8_t> Preprocess(const uint8_t* bgr, int w, int h,
+    std::vector<uint8_t> Preprocess(const uint8_t* bgra, int w, int h, int stride,
                                     int* out_w, int* out_h,
                                     float* scale_x, float* scale_y);
     std::vector<std::vector<std::pair<int, int>>> Postprocess(
