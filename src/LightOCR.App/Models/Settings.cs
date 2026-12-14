@@ -21,6 +21,7 @@ public sealed record OcrConfig
 
 public sealed record CaptureConfig
 {
+    public bool UseCompatibilityOverlay { get; set; }
     /// <summary>
     /// 按下截图快捷键时立即冻结当前屏幕，并在框选遮罩上显示冻结画面。
     /// 关闭后保持原有“实时屏幕框选”体验。

@@ -159,6 +159,25 @@ impl Snapshot {
         }
     }
 
+    pub fn paint(&self, dc: HDC) -> bool {
+        unsafe {
+            SetDIBitsToDevice(
+                dc,
+                0,
+                0,
+                self.w as u32,
+                self.h as u32,
+                0,
+                0,
+                0,
+                self.h as u32,
+                self.bits.cast(),
+                &info(self.w, self.h),
+                DIB_RGB_COLORS,
+            ) > 0
+        }
+    }
+
     pub fn extract(&self, rect: Rect, out: &mut Output) -> Result {
         // GdiFlush completed, and the bitmap is now read-only.
         let source =

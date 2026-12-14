@@ -2,11 +2,11 @@
 ; Requires Inno Setup 6+
 
 #define MyAppName "LightOCR"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "LightOCR Team"
 #define MyAppURL "https://github.com/lightocr"
 #define MyAppExeName "LightOCR.exe"
-#define MySourceDir "..\publish\LightOCR-2.0.0-win-x64"
+#define MySourceDir "..\publish\LightOCR-2.1.0-win-x64"
 
 [Setup]
 AppId={{B8F7C4A3-9E2D-4F61-9C8B-1A2D3E4F5678}

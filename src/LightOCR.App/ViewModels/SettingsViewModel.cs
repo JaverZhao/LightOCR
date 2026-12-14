@@ -52,6 +52,8 @@ public partial class SettingsViewModel : ObservableObject
     [ObservableProperty]
     private bool _freezeScreenOnHotkey = true;
 
+    [ObservableProperty]
+    private bool _useCompatibilityOverlay;
 
     [ObservableProperty]
     private string _hotkeyStatus = "";
@@ -87,6 +89,7 @@ public partial class SettingsViewModel : ObservableObject
         PreloadModel = s.Ocr.PreloadModel;
         UnloadWhenIdle = s.Ocr.UnloadWhenIdle;
         FreezeScreenOnHotkey = s.Capture.FreezeScreenOnHotkey;
+        UseCompatibilityOverlay = s.Capture.UseCompatibilityOverlay;
     }
 
     public void StartHotkeyCapture()
@@ -147,6 +150,7 @@ public partial class SettingsViewModel : ObservableObject
             },
             Capture = new CaptureConfig
             {
+                UseCompatibilityOverlay = UseCompatibilityOverlay,
                 FreezeScreenOnHotkey = FreezeScreenOnHotkey
             }
         };

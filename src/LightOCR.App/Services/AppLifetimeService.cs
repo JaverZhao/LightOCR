@@ -1,4 +1,5 @@
 using LightOCR.App.Infrastructure;
+using LightOCR.App.Interop;
 using LightOCR.App.Models;
 using LightOCR.App.Views;
 using Serilog;
@@ -23,6 +24,7 @@ public sealed class AppLifetimeService : IDisposable
     private ToastWindow? _currentToast;
     private bool _disposed;
     private bool _preparing;
+    private readonly CancellationTokenSource _shutdown = new();
     private bool _restoreMain;
     private readonly List<Window> _hiddenWindows = new();
     private readonly ViewModels.MainViewModel _model;
@@ -67,7 +69,7 @@ public sealed class AppLifetimeService : IDisposable
 
         _tray.Initialize();
         _tray.ScreenshotRequested += () => _ = BeginScreenshot();
-        _tray.PasteRequested += () => _model.PasteImageCommand.Execute(null);
+        _tray.PasteRequested += PasteFromTray;
         _tray.OpenImageRequested += () => _ = OnOpenImage();
         _tray.ShowWindowRequested += OnShowWindow;
         _tray.SettingsRequested += OnShowSettings;
@@ -95,7 +97,7 @@ public sealed class AppLifetimeService : IDisposable
             _hotkey.HotkeyPressed += () => _ = BeginScreenshot();
 
             _pasteHotkey.Initialize();
-            _pasteHotkey.HotkeyPressed += () => _model.PasteImageCommand.Execute(null);
+            _pasteHotkey.HotkeyPressed += PasteFromTray;
             var hk = _settings.Hotkey;
             if (!_hotkey.Register(string.Join("+", hk.Modifiers), hk.Key))
             {
@@ -112,6 +114,12 @@ public sealed class AppLifetimeService : IDisposable
             // even if Windows cannot create the message sink on this machine.
             Log.Error(ex, "Hotkey initialization failed; continuing without a global hotkey");
         }
+    }
+
+    private void PasteFromTray()
+    {
+        if (!_preparing && _captureSession.State == CaptureState.Idle)
+            _model.PasteImageCommand.Execute(null);
     }
 
     private async Task InitializeOcrAsync()
@@ -166,6 +174,30 @@ public sealed class AppLifetimeService : IDisposable
             if (hidden) await CaptureService.WaitForDesktopAsync();
             if (_disposed) return;
             var freeze = _settings.Capture.FreezeScreenOnHotkey;
+            if (!_settings.Capture.UseCompatibilityOverlay)
+            {
+                var (status, image) = await Platform.SelectAsync(freeze, _shutdown.Token);
+                if (_disposed) return;
+                if (status == PlatformStatus.Cancelled)
+                {
+                    OnCaptureCancelled();
+                    return;
+                }
+                if (status == PlatformStatus.Ok && image != null)
+                {
+                    await OnCaptureCompleted(image);
+                    return;
+                }
+                if (status != PlatformStatus.OverlayUnavailable)
+                {
+                    Log.Warning("Native capture failed: {Status}", status);
+                    OnCaptureFailed();
+                    return;
+                }
+                Log.Warning("Native overlay unavailable, using WPF selection");
+                await CaptureService.WaitForDesktopAsync();
+                if (_disposed) return;
+            }
             if (!_captureSession.BeginCapture(freeze))
             {
                 OnCaptureFailed();
@@ -333,6 +365,9 @@ public sealed class AppLifetimeService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        _shutdown.Cancel();
+        _shutdown.Dispose();
+        _captureSession.Reset();
         _captureSession.CaptureFailed -= OnCaptureFailed;
         _captureSession.CaptureCompleted -= OnCaptureCompleted;
         _captureSession.CaptureCancelled -= OnCaptureCancelled;

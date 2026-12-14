@@ -22,8 +22,8 @@ internal static class Program
         VerifyFileDecode();
         VerifyHotkeyMessageSink();
 
-        if (args.Contains("--desktop-smoke"))
-            VerifyDesktopCapture();
+        if (args.Contains("--desktop-smoke") || args.Contains("--overlay-smoke"))
+            VerifyDesktopCapture(args.Contains("--overlay-smoke"));
         else if (args.Contains("--render-ui"))
             RenderMainWindow();
 
@@ -69,10 +69,16 @@ internal static class Program
             "Failed screen capture must reset so the user can retry");
     }
 
+    internal static string TestModels()
+    {
+        var packaged = Path.Combine(AppContext.BaseDirectory, "models", "onnx_medium");
+        return Directory.Exists(packaged) ? packaged : Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "models", "onnx_medium"));
+    }
+
     private static void VerifyCoordinatorReload()
     {
-        var modelDir = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "models", "onnx_medium"));
+        var modelDir = TestModels();
         Assert(Directory.Exists(modelDir), "OCR model directory should exist");
 
         using var coordinator = new OcrCoordinator();
@@ -260,7 +266,7 @@ internal static class Program
         hotkey.Initialize();
     }
 
-    private static void VerifyDesktopCapture()
+    private static void VerifyDesktopCapture(bool overlay)
     {
         var app = new System.Windows.Application
         {
@@ -300,6 +306,7 @@ internal static class Program
         var desktop = ScreenTopologyService.VirtualScreenBounds();
         rect.Offset(-desktop.Left, -desktop.Top);
         var live = CaptureService.CaptureSelection(rect);
+        if (overlay) OverlaySmoke.Run(test, rect);
         test.Close();
         Assert(image?.Preview?.IsFrozen == true && live?.Preview == null &&
             live != null && image.BgraBytes.SequenceEqual(live.BgraBytes) &&

@@ -3,6 +3,7 @@
 //! A failed decoder may request a replacement buffer for the next clipboard format.
 mod capture;
 mod clipboard;
+mod overlay;
 mod pixels;
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -24,6 +25,8 @@ enum Error {
     TooLarge,
     Changed,
     System,
+    Cancelled,
+    OverlayUnavailable,
 }
 
 type Result<T = ()> = std::result::Result<T, Error>;
@@ -53,6 +56,15 @@ fn status(f: impl FnOnce() -> Result) -> i32 {
 #[no_mangle]
 extern "C" fn platform_capture(x: i32, y: i32, w: i32, h: i32, alloc: Allocate) -> i32 {
     status(|| capture::desktop(x, y, w, h, &mut Output(alloc)))
+}
+
+#[no_mangle]
+extern "C" fn platform_select(
+    freeze: i32,
+    cancel: windows_sys::Win32::Foundation::HANDLE,
+    alloc: Allocate,
+) -> i32 {
+    status(|| overlay::select(freeze != 0, cancel, &mut Output(alloc)))
 }
 
 #[no_mangle]

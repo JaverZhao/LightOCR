@@ -1,11 +1,12 @@
 using LightOCR.App.Models;
 using System.Drawing;
+using Microsoft.Win32.SafeHandles;
 using System.Runtime.InteropServices;
 
 namespace LightOCR.App.Interop;
 
 // Values and signatures must match src/LightOCR.Platform/src/lib.rs.
-internal enum PlatformStatus { Ok, Busy, NoImage, Invalid, TooLarge, Changed, SystemError }
+internal enum PlatformStatus { Ok, Busy, NoImage, Invalid, TooLarge, Changed, SystemError, Cancelled, OverlayUnavailable }
 
 internal static class Platform
 {
@@ -13,6 +14,9 @@ internal static class Platform
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate nint Allocate(int width, int height);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern PlatformStatus platform_select(int freeze, SafeWaitHandle cancel, Allocate allocate);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern PlatformStatus platform_capture(int x, int y, int w, int h, Allocate allocate);
@@ -54,6 +58,19 @@ internal static class Platform
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "platform_hotkey")]
     internal static extern uint Hotkey(nint window, int id, uint modifiers, uint key);
+
+    // The Win32 message pump owns this thread until the selection has ended.
+    internal static Task<(PlatformStatus Status, NormalizedImage? Image)> SelectAsync(
+        bool freeze, CancellationToken token) => Task.Factory.StartNew(() =>
+    {
+        using var stop = new ManualResetEvent(false);
+        using var registration = token.Register(() => stop.Set());
+        if (token.IsCancellationRequested) return (PlatformStatus.Cancelled, (NormalizedImage?)null);
+        var (status, image) = Read("截图", allocate => platform_select(freeze ? 1 : 0,
+            stop.SafeWaitHandle, allocate));
+        return (status, image == null ? null :
+            image with { SourceName = $"截图 ({image.Width}×{image.Height})" });
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     internal static NormalizedImage? Capture(System.Drawing.Rectangle rect) =>
         Read($"截图 ({rect.Width}×{rect.Height})",
