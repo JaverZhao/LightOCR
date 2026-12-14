@@ -55,29 +55,10 @@ public static class CaptureService
         return source;
     }
 
-    private static NormalizedImage CreateCapture(int width, int height, byte[] pixels, bool preview)
-    {
-        var image = new NormalizedImage(width, height, width * 4, pixels, $"截图 ({width}×{height})");
-        return preview ? image with { Preview = CreatePreview(image) } : image;
-    }
-
     public static NormalizedImage? CaptureRegion(NormalizedImage fullScreen,
-        System.Drawing.Rectangle region, bool preview = true)
+        Rectangle region, bool preview = true)
     {
-        var imageBounds = new System.Drawing.Rectangle(0, 0, fullScreen.Width, fullScreen.Height);
-        var safeRegion = System.Drawing.Rectangle.Intersect(imageBounds, region);
-        if (safeRegion.Width <= 0 || safeRegion.Height <= 0)
-            return null;
-
-        int targetStride = safeRegion.Width * 4;
-        var cropped = GC.AllocateUninitializedArray<byte>(checked(targetStride * safeRegion.Height));
-        for (int y = 0; y < safeRegion.Height; y++)
-        {
-            int srcOffset = (safeRegion.Y + y) * fullScreen.Stride + safeRegion.X * 4;
-            int dstOffset = y * targetStride;
-            Buffer.BlockCopy(fullScreen.BgraBytes, srcOffset, cropped, dstOffset, targetStride);
-        }
-
-        return CreateCapture(safeRegion.Width, safeRegion.Height, cropped, preview);
+        var image = Platform.Crop(fullScreen, region);
+        return image != null && preview ? image with { Preview = CreatePreview(image) } : image;
     }
 }

@@ -56,6 +56,41 @@ extern "C" fn platform_capture(x: i32, y: i32, w: i32, h: i32, alloc: Allocate) 
 }
 
 #[no_mangle]
+extern "C" fn platform_bounds() -> capture::Rect {
+    capture::Rect::virtual_screen()
+}
+
+#[no_mangle]
+extern "C" fn platform_selection(
+    bounds: capture::Rect,
+    ax: i32,
+    ay: i32,
+    bx: i32,
+    by: i32,
+) -> capture::Rect {
+    bounds.selection(ax, ay, bx, by)
+}
+
+#[no_mangle]
+extern "C" fn platform_crop(
+    src: *const u8,
+    len: usize,
+    w: i32,
+    h: i32,
+    stride: i32,
+    rect: capture::Rect,
+    alloc: Allocate,
+) -> i32 {
+    status(|| {
+        if src.is_null() || len > i32::MAX as usize {
+            return Err(Error::Invalid);
+        }
+        let source = unsafe { std::slice::from_raw_parts(src, len) };
+        capture::crop(source, w, h, stride, rect, &mut Output(alloc))
+    })
+}
+
+#[no_mangle]
 extern "C" fn platform_file(path: *const u16, len: usize, alloc: Allocate) -> i32 {
     status(|| {
         if path.is_null() || len == 0 || len > 32767 {

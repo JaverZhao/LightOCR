@@ -1,4 +1,5 @@
 using LightOCR.App.Interop.Win32;
+using LightOCR.App.Interop;
 using System.Windows.Interop;
 using LightOCR.App.Services;
 using System.Windows;
@@ -127,11 +128,7 @@ public partial class CaptureOverlayWindow : Window
             return;
         }
 
-        var rect = System.Drawing.Rectangle.FromLTRB(
-            Math.Min(_physicalStart.X, end.X), Math.Min(_physicalStart.Y, end.Y),
-            Math.Max(_physicalStart.X, end.X), Math.Max(_physicalStart.Y, end.Y));
-        rect.Intersect(_virtualBounds);
-        rect.Offset(-_virtualBounds.Left, -_virtualBounds.Top);
+        var rect = Platform.Selection(_virtualBounds, _physicalStart.X, _physicalStart.Y, end.X, end.Y);
         _session.UpdateSelection(rect);
 
         if (!_freezeScreen && _session.State == CaptureState.Selected)

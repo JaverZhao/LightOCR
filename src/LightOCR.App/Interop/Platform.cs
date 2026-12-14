@@ -1,4 +1,5 @@
 using LightOCR.App.Models;
+using System.Drawing;
 using System.Runtime.InteropServices;
 
 namespace LightOCR.App.Interop;
@@ -15,6 +16,16 @@ internal static class Platform
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern PlatformStatus platform_capture(int x, int y, int w, int h, Allocate allocate);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+    private static extern unsafe PlatformStatus platform_crop(byte* source, nuint bytes,
+        int width, int height, int stride, Rectangle rect, Allocate allocate);
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "platform_bounds")]
+    internal static extern Rectangle Bounds();
+
+    [DllImport(Library, CallingConvention = CallingConvention.Cdecl, EntryPoint = "platform_selection")]
+    internal static extern Rectangle Selection(Rectangle desktop, int ax, int ay, int bx, int by);
 
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern PlatformStatus platform_file([MarshalAs(UnmanagedType.LPWStr)] string path,
@@ -47,6 +58,18 @@ internal static class Platform
     internal static NormalizedImage? Capture(System.Drawing.Rectangle rect) =>
         Read($"截图 ({rect.Width}×{rect.Height})",
             allocate => platform_capture(rect.X, rect.Y, rect.Width, rect.Height, allocate)).Image;
+
+    internal static unsafe NormalizedImage? Crop(NormalizedImage source, Rectangle rect)
+    {
+        PlatformStatus CopyRegion(Allocate allocate)
+        {
+            fixed (byte* bytes = source.BgraBytes)
+                return platform_crop(bytes, (nuint)source.BgraBytes.Length, source.Width,
+                    source.Height, source.Stride, rect, allocate);
+        }
+        var image = Read("截图", CopyRegion).Image;
+        return image == null ? null : image with { SourceName = $"截图 ({image.Width}×{image.Height})" };
+    }
 
     internal static unsafe NormalizedImage Preview(NormalizedImage image)
     {

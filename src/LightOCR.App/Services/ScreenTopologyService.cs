@@ -1,4 +1,4 @@
-using System.Windows;
+using LightOCR.App.Interop;
 using System.Windows.Forms;
 
 namespace LightOCR.App.Services;
@@ -26,19 +26,5 @@ public static class ScreenTopologyService
         }).ToArray();
     }
 
-    public static System.Drawing.Rectangle VirtualScreenBounds()
-    {
-        int minX = int.MaxValue, minY = int.MaxValue;
-        int maxX = int.MinValue, maxY = int.MinValue;
-
-        foreach (var screen in Screen.AllScreens)
-        {
-            minX = Math.Min(minX, screen.Bounds.X);
-            minY = Math.Min(minY, screen.Bounds.Y);
-            maxX = Math.Max(maxX, screen.Bounds.Right);
-            maxY = Math.Max(maxY, screen.Bounds.Bottom);
-        }
-
-        return new System.Drawing.Rectangle(minX, minY, maxX - minX, maxY - minY);
-    }
+    public static System.Drawing.Rectangle VirtualScreenBounds() => Platform.Bounds();
 }

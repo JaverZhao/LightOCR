@@ -1,4 +1,5 @@
 using LightOCR.App.Models;
+using LightOCR.App.Interop;
 using LightOCR.App.Services;
 using LightOCR.App.ViewModels;
 using LightOCR.App.Views;
@@ -144,6 +145,14 @@ internal static class Program
         Assert(crop.BgraBytes[8] == 21 && crop.BgraBytes[12] == 22, "Second crop row is incorrect");
         Assert(crop.Preview != null, "Crop preview should be available");
 
+        Assert(Platform.Selection(new Rectangle(-1920,-300,4480,1740), 300,700,-300,-100)
+            == new Rectangle(1620,200,600,800), "Multi-monitor selection must use physical pixels");
+        var padded = new NormalizedImage(1, 2, 8, [1,2,3,4,0,0,0,0,5,6,7,8,0,0,0,0], "stride");
+        var clippedPadded = CaptureService.CaptureRegion(padded, new Rectangle(-1,0,2,3), false);
+        Assert(clippedPadded?.BgraBytes.SequenceEqual(new byte[]{1,2,3,4,5,6,7,8}) == true,
+            "Clipping with padded stride failed");
+        Assert(CaptureService.CaptureRegion(padded with { Stride = 3 }, new Rectangle(0,0,1,2)) == null,
+            "Invalid source stride must not read beyond the buffer");
         var clipped = CaptureService.CaptureRegion(source, new Rectangle(3, 2, 4, 4));
         Assert(clipped?.Width == 1 && clipped.Height == 1, "Out-of-bounds crop should be clipped");
     }
